@@ -1,6 +1,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use evdev::KeyCode;
+
 use crate::layout::Layout;
 use crate::switch_rules::AutoSwitchKind;
 
@@ -10,7 +12,7 @@ pub(super) enum PendingSwitch {
     Idle,
     Manual {
         source: usize,
-        is_original_key_held: bool,
+        original_key: Option<KeyCode>,
         is_learning: bool,
     },
     Auto {
@@ -22,10 +24,10 @@ pub(super) enum PendingSwitch {
 }
 
 impl PendingSwitch {
-    pub(super) fn manual(source: usize, is_learning: bool) -> Self {
+    pub(super) fn manual(source: usize, original_key: Option<KeyCode>, is_learning: bool) -> Self {
         Self::Manual {
             source,
-            is_original_key_held: true,
+            original_key,
             is_learning,
         }
     }
@@ -56,14 +58,11 @@ impl PendingSwitch {
             }
         )
     }
-    pub(super) fn is_original_key_held(&self) -> bool {
-        matches!(
-            self,
-            Self::Manual {
-                is_original_key_held: true,
-                ..
-            }
-        )
+    pub(super) fn original_key(&self) -> Option<KeyCode> {
+        match self {
+            Self::Manual { original_key, .. } => *original_key,
+            _ => None,
+        }
     }
 
     pub(super) fn target(&self) -> Option<Arc<Layout>> {
@@ -104,12 +103,8 @@ impl PendingSwitch {
     }
 
     pub(super) fn release_original_key(&mut self) {
-        if let Self::Manual {
-            is_original_key_held,
-            ..
-        } = self
-        {
-            *is_original_key_held = false;
+        if let Self::Manual { original_key, .. } = self {
+            *original_key = None;
         }
     }
 

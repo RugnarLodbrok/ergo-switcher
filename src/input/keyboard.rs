@@ -9,6 +9,7 @@ use evdev::{EventType, InputEvent, KeyCode, SynchronizationCode, raw_stream::Raw
 
 use super::{is_shift, start_reader};
 use crate::hold::HoldDetector;
+use crate::hotkeys::Modifiers;
 use crate::input_events::InputEventSender;
 
 struct Keyboard {
@@ -156,6 +157,13 @@ impl KeyboardInput {
             .iter()
             .enumerate()
             .flat_map(|(index, keyboard)| keyboard.held.iter().map(move |&code| (index, code)))
+    }
+
+    pub(super) fn modifiers(&self) -> Modifiers {
+        self.held_keys()
+            .fold(Modifiers::default(), |held, (_, code)| {
+                held.union(Modifiers::for_key(KeyCode::new(code)))
+            })
     }
 
     pub(super) fn is_key_held(&self, index: usize, code: u16) -> bool {

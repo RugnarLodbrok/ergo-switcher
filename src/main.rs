@@ -3,6 +3,7 @@ mod dictionary;
 mod focus;
 mod history;
 mod hold;
+mod hotkeys;
 mod input;
 mod input_events;
 mod kde;
@@ -49,7 +50,7 @@ fn run() -> io::Result<ShutdownReason> {
         log::warn!("true-switcher: {warning}");
     }
     log::set_max_level(config.log_level);
-    let _tray = tray::Tray::start(
+    let tray_events = tray::Tray::start(
         sender.clone(),
         &config,
         config_file,
@@ -65,7 +66,14 @@ fn run() -> io::Result<ShutdownReason> {
     let _focus_service = focus::FocusService::start(sender.clone())?;
     let layouts = kde::LayoutTracker::start(sender.clone());
 
-    let mut input = input::Input::open(events, sender, &config, statistics.clone(), auto_switch)?;
+    let mut input = input::Input::open(
+        events,
+        sender,
+        &config,
+        statistics.clone(),
+        auto_switch,
+        tray_events,
+    )?;
 
     let mut switcher = Switcher {
         desktop,

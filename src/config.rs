@@ -2,12 +2,12 @@ use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::Mutex;
 
-use evdev::KeyCode;
 use serde::{Deserialize, Deserializer, de};
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
+
+use crate::hotkeys::{Hotkey, HotkeyField, Hotkeys, Modifiers};
 
 const CONFIG_DIRECTORY: &str = ".config/true-switcher";
 const CONFIG_FILE: &str = "config.toml";
@@ -32,8 +32,8 @@ pub struct Configuration {
         deserialize_with = "deserialize_log_level"
     )]
     pub log_level: log::LevelFilter,
-    #[serde(deserialize_with = "deserialize_switch_key")]
-    pub switch_key: KeyCode,
+    #[serde(flatten)]
+    hotkeys: HotkeyConfiguration,
     #[serde(default)]
     pub manual_switch_sound: bool,
     #[serde(default)]
@@ -59,6 +59,46 @@ pub struct Configuration {
     pub ambiguity_score_floor: Option<f64>,
     #[serde(default)]
     pub dict: Vec<DictionaryEntry>,
+}
+
+impl Configuration {
+    pub(crate) fn hotkeys(&self) -> Hotkeys {
+        self.hotkeys.0
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "HotkeyFields")]
+struct HotkeyConfiguration(Hotkeys);
+
+#[derive(Deserialize)]
+struct HotkeyFields {
+    #[serde(deserialize_with = "deserialize_switch_key")]
+    switch_key: Hotkey,
+    #[serde(
+        default = "default_teach_modifiers",
+        deserialize_with = "deserialize_teach_modifiers"
+    )]
+    teach_modifiers: Modifiers,
+    #[serde(
+        default = "default_auto_switch_hotkey",
+        deserialize_with = "deserialize_auto_switch_hotkey"
+    )]
+    auto_switch_hotkey: Hotkey,
+}
+
+impl TryFrom<HotkeyFields> for HotkeyConfiguration {
+    type Error = String;
+
+    fn try_from(fields: HotkeyFields) -> Result<Self, Self::Error> {
+        let hotkeys = Hotkeys {
+            switch: fields.switch_key,
+            teach_modifiers: fields.teach_modifiers,
+            auto_switch: fields.auto_switch_hotkey,
+        };
+        hotkeys.validate()?;
+        Ok(Self(hotkeys))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -207,12 +247,40 @@ fn deserialize_log_level<'de, D: Deserializer<'de>>(
         .ok_or_else(|| de::Error::custom(format!("Invalid log_level: {value:?}")))
 }
 
-fn deserialize_switch_key<'de, D: Deserializer<'de>>(deserializer: D) -> Result<KeyCode, D::Error> {
+fn deserialize_hotkey<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    field: HotkeyField,
+) -> Result<Hotkey, D::Error> {
     let value = String::deserialize(deserializer)?;
-    KeyCode::from_str(&value)
+    value
+        .parse::<Hotkey>()
         .ok()
-        .filter(|key| value.starts_with("KEY_") && *key != KeyCode::KEY_RESERVED)
-        .ok_or_else(|| de::Error::custom(format!("Invalid switch_key: {value:?}")))
+        .filter(|hotkey| field != HotkeyField::Teach || hotkey.key.is_none())
+        .ok_or_else(|| de::Error::custom(format!("Invalid {}: {value:?}", field.key())))
+}
+
+fn deserialize_switch_key<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Hotkey, D::Error> {
+    deserialize_hotkey(deserializer, HotkeyField::Switch)
+}
+
+fn deserialize_teach_modifiers<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Modifiers, D::Error> {
+    deserialize_hotkey(deserializer, HotkeyField::Teach).map(|hotkey| hotkey.modifiers)
+}
+
+fn deserialize_auto_switch_hotkey<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Hotkey, D::Error> {
+    deserialize_hotkey(deserializer, HotkeyField::AutoSwitch)
+}
+
+fn default_teach_modifiers() -> Modifiers {
+    Hotkeys::default().teach_modifiers
+}
+
+fn default_auto_switch_hotkey() -> Hotkey {
+    Hotkeys::default().auto_switch
 }
 
 pub(crate) struct ConfigurationFile {
@@ -253,6 +321,19 @@ impl ConfigurationFile {
                 LOG_LEVEL_KEY,
                 level.as_str().to_ascii_lowercase().into(),
             );
+            Ok(())
+        })
+    }
+
+    pub(crate) fn save_hotkey(&self, field: HotkeyField, hotkey: Hotkey) -> io::Result<()> {
+        self.update(|document| {
+            set_value(
+                document.as_table_mut(),
+                field.key(),
+                hotkey.config_value().into(),
+            );
+            toml::from_str::<HotkeyConfiguration>(&document.to_string())
+                .map_err(io::Error::other)?;
             Ok(())
         })
     }
@@ -401,6 +482,57 @@ fn config_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use evdev::KeyCode;
+
+    #[test]
+    fn loads_default_and_custom_hotkeys() {
+        let legacy = from_contents("switch_key = 'KEY_PAUSE'").unwrap();
+        assert_eq!(legacy.hotkeys(), Hotkeys::default());
+        let custom = from_contents(
+            "switch_key = 'Ctrl+KEY_ESC'\nteach_modifiers = 'Alt+Shift'\nauto_switch_hotkey = 'Meta+Ctrl'",
+        )
+        .unwrap()
+        .hotkeys();
+        assert_eq!(custom.switch.to_string(), "Ctrl+Esc");
+        assert_eq!(custom.teach().to_string(), "Ctrl+Alt+Shift+Esc");
+        assert_eq!(custom.auto_switch.to_string(), "Ctrl+Meta");
+        let plain = from_contents("switch_key = 'KEY_ESC'").unwrap();
+        assert_eq!(plain.hotkeys().switch.key, Some(KeyCode::KEY_ESC));
+    }
+
+    #[test]
+    fn rejects_invalid_and_conflicting_hotkeys() {
+        let base = "switch_key = 'Ctrl+KEY_F9'";
+        for (field, value) in [
+            ("teach_modifiers", "KEY_F9"),
+            ("teach_modifiers", "Ctrl"),
+            ("auto_switch_hotkey", "Ctrl+KEY_F9"),
+            ("auto_switch_hotkey", "Shift+Ctrl+KEY_F9"),
+            ("auto_switch_hotkey", "Alt+KEY_F99"),
+            ("auto_switch_hotkey", "KEY_F9+KEY_F10"),
+            ("auto_switch_hotkey", "Alt+Alt"),
+        ] {
+            let error = from_contents(&format!("{base}\n{field} = '{value}'"))
+                .err()
+                .expect("expected configuration error");
+            assert!(error.contains(field), "{error}");
+        }
+    }
+
+    #[test]
+    fn saves_only_the_selected_hotkey_and_updates_snapshot() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(CONFIG_FILE);
+        let contents = "switch_key = 'KEY_PAUSE'\nauto_switch_hotkey  =  'Alt+KEY_PAUSE' # Keep\n";
+        fs::write(&path, contents).unwrap();
+        let (_, file) = load_from(&path).unwrap();
+        fs::write(&path, format!("{contents}pattern_switch = true\n")).unwrap();
+        file.save_hotkey(HotkeyField::AutoSwitch, "Ctrl+KEY_ESC".parse().unwrap())
+            .unwrap();
+        let expected = "switch_key = 'KEY_PAUSE'\nauto_switch_hotkey  =  \"Ctrl+KEY_ESC\" # Keep\npattern_switch = true\n";
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        assert_eq!(file.snapshot.lock().unwrap().to_string(), expected);
+    }
 
     #[test]
     fn rejects_punctuation_that_is_not_a_set_of_single_characters() {
@@ -546,7 +678,7 @@ mod tests {
     #[test]
     fn validates_switch_key_and_sound() {
         let config = from_contents("switch_key = 'KEY_F12'").unwrap();
-        assert_eq!(config.switch_key, KeyCode::KEY_F12);
+        assert_eq!(config.hotkeys().switch, Hotkey::plain(KeyCode::KEY_F12));
         assert!(!config.manual_switch_sound);
         assert!(!config.auto_switch);
         assert!(!config.pattern_switch);

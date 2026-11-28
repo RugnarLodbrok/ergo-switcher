@@ -1,15 +1,17 @@
 mod download;
 mod download_menu;
+mod hotkey_editor;
 mod menu;
 
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::config::{Configuration, ConfigurationFile};
+use crate::hotkeys::{HotkeyField, RecordingRequest, RecordingUpdate};
 use crate::input_events::{InputEventMessage, InputEventSender, InputEvents};
 use crate::lifecycle::ShutdownReason;
 use zbus::blocking::{Connection, Proxy, fdo::DBusProxy};
@@ -35,6 +37,37 @@ type Pixmaps = Vec<(i32, i32, Vec<u8>)>;
 
 pub struct Tray;
 
+pub(crate) enum TrayEvent {
+    ToggleAutoSwitch,
+    RecordHotkey(HotkeyField, Instant),
+    HotkeyUpdate(RecordingRequest, RecordingUpdate),
+    RecordingNotificationClosed(RecordingRequest, u32),
+}
+
+#[derive(Clone)]
+pub(crate) struct TrayEvents(mpsc::Sender<TrayEvent>);
+
+impl TrayEvents {
+    pub(crate) fn new() -> (Self, mpsc::Receiver<TrayEvent>) {
+        let (sender, receiver) = mpsc::channel();
+        (Self(sender), receiver)
+    }
+
+    pub(crate) fn toggle_auto_switch(&self) -> bool {
+        self.0.send(TrayEvent::ToggleAutoSwitch).is_ok()
+    }
+
+    fn record_hotkey(&self, field: HotkeyField) -> zbus::fdo::Result<()> {
+        self.0
+            .send(TrayEvent::RecordHotkey(field, Instant::now()))
+            .map_err(|_| zbus::fdo::Error::Failed("Tray event channel closed".into()))
+    }
+
+    pub(crate) fn hotkey_update(&self, request: RecordingRequest, update: RecordingUpdate) {
+        let _ = self.0.send(TrayEvent::HotkeyUpdate(request, update));
+    }
+}
+
 impl Tray {
     pub fn start(
         sender: InputEventSender,
@@ -42,9 +75,11 @@ impl Tray {
         config_file: ConfigurationFile,
         is_dictionary_pair_loaded: bool,
         warning: Option<&'static str>,
-    ) -> io::Result<Self> {
+    ) -> io::Result<TrayEvents> {
+        let (events, receiver) = TrayEvents::new();
         let runtime = menu::RuntimeMenu::new(
             sender.clone(),
+            events.clone(),
             config,
             config_file,
             is_dictionary_pair_loaded,
@@ -55,8 +90,8 @@ impl Tray {
         menu.runtime = Some(Arc::new(runtime));
         thread::Builder::new()
             .name("system-tray".into())
-            .spawn(move || maintain(menu, warning))?;
-        Ok(Self)
+            .spawn(move || maintain(menu, warning, receiver))?;
+        Ok(events)
     }
 
     pub fn run_error(
@@ -110,11 +145,11 @@ fn wait_for_shutdown(
     Ok(None)
 }
 
-fn maintain(menu: menu::Menu, mut warning: Option<&str>) {
+fn maintain(menu: menu::Menu, mut warning: Option<&str>, events: mpsc::Receiver<TrayEvent>) {
     let mut delay = RETRY_DELAY;
     loop {
-        match maintain_connection(&mut delay, &menu, &mut warning) {
-            Ok(()) => delay = RETRY_DELAY,
+        match maintain_connection(&mut delay, &menu, &mut warning, &events) {
+            Ok(()) => return,
             Err(error) => {
                 log::warn!("true-switcher: tray registration: {error}");
                 thread::sleep(delay);
@@ -128,6 +163,7 @@ fn maintain_connection(
     delay: &mut Duration,
     menu: &menu::Menu,
     warning: &mut Option<&str>,
+    events: &mpsc::Receiver<TrayEvent>,
 ) -> zbus::Result<()> {
     let connection = Connection::session()?;
     menu.refresh();
@@ -135,10 +171,46 @@ fn maintain_connection(
     export(&connection, menu.clone(), None)?;
     send_startup_warning(&connection, warning);
     let mut owner = None;
+    let mut next_registration = Instant::now();
+    let mut editor = hotkey_editor::HotkeyEditor::new(&connection, menu);
     loop {
-        register(&connection, &mut owner)?;
-        *delay = RETRY_DELAY;
-        thread::sleep(RETRY_DELAY);
+        if Instant::now() >= next_registration {
+            let result = register(&connection, &mut owner);
+            next_registration = Instant::now() + *delay;
+            match result {
+                Ok(()) => *delay = RETRY_DELAY,
+                Err(error) if connection.is_closed() => {
+                    editor.cancel();
+                    return Err(error);
+                }
+                Err(error) => {
+                    log::warn!("true-switcher: tray registration: {error}");
+                    *delay = (*delay * 2).min(MAX_RETRY_DELAY);
+                }
+            }
+        }
+        match events.recv_timeout(next_registration.saturating_duration_since(Instant::now())) {
+            Ok(TrayEvent::ToggleAutoSwitch) => {
+                if let Err(error) = menu::Menu::toggle_auto_switch(&connection) {
+                    log::warn!("true-switcher: cannot toggle dictionary auto-switch: {error}");
+                }
+            }
+            Ok(TrayEvent::RecordHotkey(field, at)) => {
+                if let Err(error) = editor.start(RecordingRequest::new(field, at)) {
+                    log::warn!("true-switcher: cannot start recording a hotkey: {error}");
+                }
+            }
+            Ok(TrayEvent::HotkeyUpdate(request, update)) => {
+                if let Err(error) = editor.update(request, update) {
+                    log::warn!("true-switcher: cannot update hotkey notification: {error}");
+                }
+            }
+            Ok(TrayEvent::RecordingNotificationClosed(request, id)) => {
+                editor.dismissed(request, id)
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+        }
     }
 }
 
@@ -190,6 +262,22 @@ fn notify_replacing(
     body: &str,
 ) -> zbus::Result<u32> {
     let proxy = Proxy::new(connection, NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS)?;
+    send_notification(
+        &proxy,
+        replaces_id,
+        summary,
+        body,
+        DEFAULT_NOTIFICATION_TIMEOUT,
+    )
+}
+
+fn send_notification(
+    proxy: &Proxy<'_>,
+    replaces_id: u32,
+    summary: &str,
+    body: &str,
+    timeout: i32,
+) -> zbus::Result<u32> {
     let icon = format!("{}/{ICON_NAME}.svg", icon_directory());
     let hints: HashMap<&str, OwnedValue> = HashMap::new();
     proxy.call(
@@ -202,7 +290,7 @@ fn notify_replacing(
             body,
             Vec::<String>::new(),
             hints,
-            DEFAULT_NOTIFICATION_TIMEOUT,
+            timeout,
         ),
     )
 }

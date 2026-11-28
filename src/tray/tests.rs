@@ -303,9 +303,380 @@ fn runtime_menu_exports_log_levels_in_a_submenu() {
 
 const RUNTIME_CONFIG: &str = "switch_key = 'KEY_PAUSE'\nauto_switch_sound = false\n";
 
+#[test]
+fn edit_hotkeys_menu_displays_assignments_and_requests_recording_for_each_row() {
+    use crate::hotkeys::HotkeyField;
+
+    let bus = TestBus::start();
+    let tray = bus.connect();
+    let client = bus.connect();
+    let (input, _events) = InputEvents::new();
+    let (sender, events) = TrayEvents::new();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    fs::write(&path, "switch_key = 'KEY_F12'").unwrap();
+    export_runtime_menu_with_events(&tray, input, sender, &path, false, || Ok(2));
+    let menu = Proxy::new(
+        &client,
+        tray.unique_name().unwrap().as_str(),
+        MENU_PATH,
+        MENU_INTERFACE,
+    )
+    .unwrap();
+    let (_, root): (u32, menu::Layout) = menu
+        .call("GetLayout", &(0_i32, 2_i32, Vec::<String>::new()))
+        .unwrap();
+    let children = |layout: menu::Layout| {
+        layout
+            .2
+            .into_iter()
+            .map(|child| menu::Layout::try_from(child).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let root = children(root);
+    let label = |item: &menu::Layout| String::try_from(item.1["label"].clone()).unwrap();
+    let [log_level, separator, hotkeys, reload, quit] = &root[root.len() - 5..] else {
+        panic!("Expected five menu items");
+    };
+    assert_eq!(label(log_level), "Log level");
+    assert_eq!(<&str>::try_from(&separator.1["type"]).unwrap(), "separator");
+    assert_eq!(label(hotkeys), "Edit hotkeys");
+    assert_eq!(label(reload), "Reload");
+    assert_eq!(label(quit), "Quit");
+    let (_, hotkeys): (u32, menu::Layout) = menu
+        .call("GetLayout", &(hotkeys.0, 1_i32, Vec::<String>::new()))
+        .unwrap();
+    let rows = children(hotkeys);
+    assert_eq!(
+        rows.iter().map(label).collect::<Vec<_>>(),
+        [
+            "Switch\tF12",
+            "Teach modifier\tShift",
+            "Toggle auto-switch\tAlt+Pause",
+        ]
+    );
+    for (row, expected) in rows.iter().zip([
+        HotkeyField::Switch,
+        HotkeyField::Teach,
+        HotkeyField::AutoSwitch,
+    ]) {
+        assert!(!row.1.contains_key("shortcut"));
+        let before = Instant::now();
+        click(&menu, row.0);
+        assert!(matches!(
+            events.recv_timeout(TEST_TIMEOUT),
+            Ok(TrayEvent::RecordHotkey(field, at)) if field == expected && at >= before
+        ));
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RecordingNotice {
+    id: u32,
+    replaces: u32,
+    icon: String,
+    title: String,
+    body: String,
+    timeout: i32,
+}
+
+struct RecordingNotifications {
+    next_id: AtomicUsize,
+    notices: mpsc::Sender<RecordingNotice>,
+    closed: mpsc::Sender<u32>,
+}
+
+#[zbus::interface(name = "org.freedesktop.Notifications")]
+impl RecordingNotifications {
+    #[allow(clippy::too_many_arguments)]
+    fn notify(
+        &self,
+        _app_name: &str,
+        replaces_id: u32,
+        icon: String,
+        title: String,
+        body: String,
+        _actions: Vec<String>,
+        _hints: HashMap<String, OwnedValue>,
+        timeout: i32,
+    ) -> u32 {
+        let id = if replaces_id == 0 {
+            self.next_id.fetch_add(1, Ordering::Relaxed) as u32
+        } else {
+            replaces_id
+        };
+        self.notices
+            .send(RecordingNotice {
+                id,
+                replaces: replaces_id,
+                icon,
+                title,
+                body,
+                timeout,
+            })
+            .unwrap();
+        id
+    }
+
+    fn close_notification(&self, id: u32) {
+        self.closed.send(id).unwrap();
+    }
+}
+
+struct RecordingTest {
+    _bus: TestBus,
+    tray: Connection,
+    notifications: Connection,
+    _directory: tempfile::TempDir,
+    path: std::path::PathBuf,
+    menu: menu::Menu,
+    input_events: InputEvents,
+    tray_events: mpsc::Receiver<TrayEvent>,
+    notices: mpsc::Receiver<RecordingNotice>,
+    closed: mpsc::Receiver<u32>,
+}
+
+impl RecordingTest {
+    fn new() -> Self {
+        let bus = TestBus::start();
+        let tray = bus.connect();
+        let notifications = bus.connect();
+        let (notice, notices) = mpsc::channel();
+        let (close, closed) = mpsc::channel();
+        notifications
+            .object_server()
+            .at(
+                NOTIFICATIONS_PATH,
+                RecordingNotifications {
+                    next_id: AtomicUsize::new(1),
+                    notices: notice,
+                    closed: close,
+                },
+            )
+            .unwrap();
+        notifications.request_name(NOTIFICATIONS).unwrap();
+        let (input, input_events) = InputEvents::new();
+        let (sender, tray_events) = TrayEvents::new();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, RUNTIME_CONFIG).unwrap();
+        export_runtime_menu_with_events(&tray, input, sender, &path, true, || Ok(2));
+        let exported = tray
+            .object_server()
+            .interface::<_, menu::Menu>(MENU_PATH)
+            .unwrap();
+        let menu = exported.get().clone();
+        Self {
+            _bus: bus,
+            tray,
+            notifications,
+            _directory: directory,
+            path,
+            menu,
+            input_events,
+            tray_events,
+            notices,
+            closed,
+        }
+    }
+
+    fn notice(&self) -> RecordingNotice {
+        self.notices.recv_timeout(TEST_TIMEOUT).unwrap()
+    }
+
+    fn start(
+        &self,
+        editor: &mut hotkey_editor::HotkeyEditor<'_>,
+        field: HotkeyField,
+    ) -> (RecordingRequest, RecordingNotice) {
+        let request = RecordingRequest::new(field, Instant::now());
+        editor.start(request).unwrap();
+        assert!(matches!(
+            self.input_events.wait(Some(Instant::now() + TEST_TIMEOUT)).unwrap(),
+            Some(InputEventMessage::StartHotkeyRecording(actual)) if actual == request
+        ));
+        let notice = self.notice();
+        assert_eq!(notice.replaces, 0);
+        assert_eq!(notice.timeout, 0);
+        (request, notice)
+    }
+
+    fn dismiss(&self, editor: &mut hotkey_editor::HotkeyEditor<'_>, id: u32) {
+        self.notifications
+            .emit_signal(
+                None::<&str>,
+                NOTIFICATIONS_PATH,
+                NOTIFICATIONS,
+                "NotificationClosed",
+                &(id, 2_u32),
+            )
+            .unwrap();
+        let TrayEvent::RecordingNotificationClosed(request, closed_id) =
+            self.tray_events.recv_timeout(TEST_TIMEOUT).unwrap()
+        else {
+            panic!("Expected a notification close event");
+        };
+        assert_eq!(closed_id, id);
+        editor.dismissed(request, closed_id);
+    }
+}
+
+#[test]
+fn recording_replaces_one_notification_for_preview_success_failure_and_conflict() {
+    let test = RecordingTest::new();
+    let mut editor = hotkey_editor::HotkeyEditor::new(&test.tray, &test.menu);
+    let (request, start) = test.start(&mut editor, HotkeyField::Switch);
+    assert_eq!(start.title, "Switch");
+    assert_eq!(start.body, "<b>Press a key or shortcut…</b>\nEsc to cancel");
+    editor
+        .update(request, RecordingUpdate::Preview("Ctrl".parse().unwrap()))
+        .unwrap();
+    let preview = test.notice();
+    assert_eq!(preview.replaces, start.id);
+    assert_eq!(preview.timeout, 0);
+    assert_eq!(
+        preview.body,
+        "<b>Ctrl</b>\nRelease to save or press another key · Esc to cancel"
+    );
+
+    editor
+        .update(
+            request,
+            RecordingUpdate::Applied("Ctrl+KEY_F9".parse().unwrap()),
+        )
+        .unwrap();
+    let saved = test.notice();
+    assert_eq!(saved.id, start.id);
+    assert_eq!(saved.replaces, start.id);
+    assert_eq!(saved.icon, start.icon);
+    assert_eq!(saved.title, start.title);
+    assert_eq!(saved.body, "<b>Ctrl+F9</b>\n✓ Saved");
+    assert_eq!(saved.timeout, 3000);
+
+    let (request, start) = test.start(&mut editor, HotkeyField::Teach);
+    assert_eq!(start.title, "Teach modifier");
+    assert_eq!(start.body, "<b>Press modifiers…</b>\nEsc to cancel");
+    editor
+        .update(
+            request,
+            RecordingUpdate::Preview("Alt+Shift".parse().unwrap()),
+        )
+        .unwrap();
+    let preview = test.notice();
+    assert_eq!(preview.replaces, start.id);
+    assert_eq!(
+        preview.body,
+        "<b>Alt+Shift</b>\nRelease to save · Esc to cancel"
+    );
+    editor
+        .update(request, RecordingUpdate::ModifiersOnly)
+        .unwrap();
+    let warning = test.notice();
+    assert_eq!(warning.replaces, start.id);
+    assert_eq!(
+        warning.body,
+        "<b>Only Ctrl, Alt, Shift, and Meta are allowed</b>\nEsc to cancel"
+    );
+    editor
+        .update(request, RecordingUpdate::AwaitingModifiers)
+        .unwrap();
+    let restored = test.notice();
+    assert_eq!(restored.replaces, start.id);
+    assert_eq!(restored.body, start.body);
+    fs::write(&test.path, "invalid TOML").unwrap();
+    editor
+        .update(
+            request,
+            RecordingUpdate::Applied("Alt+Shift".parse().unwrap()),
+        )
+        .unwrap();
+    let failed = test.notice();
+    assert_eq!(failed.replaces, start.id);
+    assert_eq!(
+        failed.body,
+        "<b>Alt+Shift</b>\nApplied for this session · Save failed"
+    );
+
+    let (request, start) = test.start(&mut editor, HotkeyField::AutoSwitch);
+    editor
+        .update(
+            request,
+            RecordingUpdate::Conflict("Assignment conflicts with Switch".into()),
+        )
+        .unwrap();
+    let conflict = test.notice();
+    assert_eq!(conflict.replaces, start.id);
+    assert_eq!(conflict.body, "Assignment conflicts with Switch");
+}
+
+#[test]
+fn recording_cancellation_replaces_the_notification_for_three_seconds() {
+    let test = RecordingTest::new();
+    let mut editor = hotkey_editor::HotkeyEditor::new(&test.tray, &test.menu);
+    for (update, expected) in [
+        (RecordingUpdate::CancelledByUser, "Cancelled"),
+        (RecordingUpdate::TimedOut, "Cancelled due to inactivity"),
+    ] {
+        let (request, initial) = test.start(&mut editor, HotkeyField::Switch);
+        editor.update(request, update).unwrap();
+        let result = test.notice();
+        assert_eq!(result.replaces, initial.id);
+        assert_eq!(result.body, expected);
+        assert_eq!(result.timeout, 3000);
+    }
+}
+
+#[test]
+fn closing_notifications_cancels_only_the_active_recording() {
+    let test = RecordingTest::new();
+    let mut editor = hotkey_editor::HotkeyEditor::new(&test.tray, &test.menu);
+    let (previous, initial) = test.start(&mut editor, HotkeyField::Switch);
+    editor.update(previous, RecordingUpdate::Cancelled).unwrap();
+    assert_eq!(test.closed.recv_timeout(TEST_TIMEOUT).unwrap(), initial.id);
+
+    let (current, current_notice) = test.start(&mut editor, HotkeyField::Teach);
+    editor.dismissed(previous, initial.id);
+    test.dismiss(&mut editor, initial.id);
+    test.notifications
+        .emit_signal(
+            None::<&str>,
+            NOTIFICATIONS_PATH,
+            NOTIFICATIONS,
+            "NotificationClosed",
+            &(current_notice.id, 3_u32),
+        )
+        .unwrap();
+    assert!(test.input_events.available().unwrap().is_none());
+    test.dismiss(&mut editor, current_notice.id);
+    assert!(matches!(
+        test.input_events.wait(Some(Instant::now() + TEST_TIMEOUT)).unwrap(),
+        Some(InputEventMessage::CancelHotkeyRecording(request)) if request == current
+    ));
+    editor.update(current, RecordingUpdate::Cancelled).unwrap();
+    assert!(test.closed.try_recv().is_err());
+}
+
 fn export_runtime_menu(
     tray: &Connection,
     sender: InputEventSender,
+    path: &Path,
+    is_dictionary_pair_loaded: bool,
+    layout_count: impl Fn() -> io::Result<usize> + Send + Sync + 'static,
+) -> RuntimeSettings {
+    export_runtime_menu_with_events(
+        tray,
+        sender,
+        TrayEvents::new().0,
+        path,
+        is_dictionary_pair_loaded,
+        layout_count,
+    )
+}
+
+fn export_runtime_menu_with_events(
+    tray: &Connection,
+    sender: InputEventSender,
+    tray_events: TrayEvents,
     path: &Path,
     is_dictionary_pair_loaded: bool,
     layout_count: impl Fn() -> io::Result<usize> + Send + Sync + 'static,
@@ -314,6 +685,7 @@ fn export_runtime_menu(
     let settings = RuntimeSettings::from(&config);
     let runtime = menu::RuntimeMenu::new(
         sender.clone(),
+        tray_events,
         &config,
         file,
         is_dictionary_pair_loaded,
@@ -413,6 +785,101 @@ fn runtime_menu_applies_toggles_and_checks_layout_count_again_on_click() {
     assert_eq!(menu_property::<i32>(&menu, 3, "toggle-state"), 0);
     click(&menu, 2);
     assert_eq!(input.join().unwrap(), ShutdownReason::Stop);
+}
+
+#[test]
+fn keyboard_auto_switch_updates_menu_and_saves_only_auto_switch() {
+    let bus = TestBus::start();
+    let tray = bus.connect();
+    let client = bus.connect();
+    let notifications = bus.connect();
+    let (notice, notices) = mpsc::channel();
+    notifications
+        .object_server()
+        .at(NOTIFICATIONS_PATH, Notifications(notice))
+        .unwrap();
+    notifications.request_name(NOTIFICATIONS).unwrap();
+    let (sender, events) = InputEvents::new();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    let original = format!("{RUNTIME_CONFIG}pattern_switch = true\nauto_switch = true\n");
+    fs::write(&path, &original).unwrap();
+    let count = Arc::new(AtomicUsize::new(3));
+    let settings = export_runtime_menu(&tray, sender, &path, true, {
+        let count = count.clone();
+        move || Ok(count.load(Ordering::Relaxed))
+    });
+    let input = start_input(events, settings);
+    let menu = Proxy::new(
+        &client,
+        tray.unique_name().unwrap().as_str(),
+        MENU_PATH,
+        MENU_INTERFACE,
+    )
+    .unwrap();
+    let mut updates = menu.receive_signal("ItemsPropertiesUpdated").unwrap();
+    menu::Menu::toggle_auto_switch(&tray).unwrap();
+    updates.next().unwrap();
+    assert_eq!(menu_property::<i32>(&menu, 3, "toggle-state"), 0);
+    let disabled = original.replace("auto_switch = true", "auto_switch = false");
+    assert_eq!(fs::read_to_string(&path).unwrap(), disabled);
+    menu::Menu::toggle_auto_switch(&tray).unwrap();
+    assert_eq!(
+        notices.recv_timeout(TEST_TIMEOUT).unwrap().1,
+        "Auto-switch requires at most two KDE layouts."
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), disabled);
+    count.store(2, Ordering::Relaxed);
+    menu::Menu::toggle_auto_switch(&tray).unwrap();
+    assert_eq!(menu_property::<i32>(&menu, 3, "toggle-state"), 1);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    click(&menu, 2);
+    assert_eq!(input.join().unwrap(), ShutdownReason::Stop);
+}
+
+#[test]
+fn saving_hotkeys_reloads_successes_and_keeps_failed_changes_for_the_session() {
+    use crate::hotkeys::HotkeyField;
+
+    let bus = TestBus::start();
+    let tray = bus.connect();
+    let client = bus.connect();
+    let (sender, _events) = InputEvents::new();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    fs::write(&path, RUNTIME_CONFIG).unwrap();
+    export_runtime_menu(&tray, sender, &path, true, || Ok(2));
+    let menu = Proxy::new(
+        &client,
+        tray.unique_name().unwrap().as_str(),
+        MENU_PATH,
+        MENU_INTERFACE,
+    )
+    .unwrap();
+    let exported = tray
+        .object_server()
+        .interface::<_, menu::Menu>(MENU_PATH)
+        .unwrap();
+    let exported = exported.get().clone();
+    let saved = "Ctrl+KEY_ESC".parse().unwrap();
+    assert!(exported.save_hotkey(&tray, HotkeyField::Switch, saved));
+    assert_eq!(
+        crate::config::load_from(&path).unwrap().0.hotkeys().switch,
+        saved
+    );
+
+    fs::write(&path, "invalid TOML").unwrap();
+    assert!(!exported.save_hotkey(&tray, HotkeyField::Switch, "KEY_F9".parse().unwrap()));
+    assert_eq!(menu_property::<String>(&menu, 20, "label"), "Switch\tF9");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "invalid TOML");
+
+    fs::remove_file(&path).unwrap();
+    assert!(exported.save_hotkey(&tray, HotkeyField::Teach, "Meta".parse().unwrap()));
+    assert_eq!(
+        crate::config::load_from(&path).unwrap().0.hotkeys().switch,
+        saved
+    );
+    assert_eq!(menu_property::<String>(&menu, 20, "label"), "Switch\tF9");
 }
 
 #[test]
@@ -823,6 +1290,7 @@ fn selected_dictionary_download_reuses_one_notification_and_saves_before_reload(
     let mut exported_menu = menu::Menu::new(sender.clone());
     exported_menu.runtime = Some(Arc::new(menu::RuntimeMenu::new(
         sender,
+        TrayEvents::new().0,
         &configuration,
         file,
         false,

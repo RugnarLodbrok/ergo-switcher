@@ -9,6 +9,7 @@ use crate::config::{
     Configuration, ConfigurationFile, LOG_LEVELS, RuntimeSetting, RuntimeSettings,
 };
 use crate::dictionary::DICTIONARY_COUNT;
+use crate::hotkeys::{Hotkey, HotkeyField, Hotkeys, RecordingRequest};
 use crate::input_events::{InputEventMessage, InputEventSender};
 use crate::lifecycle::ShutdownReason;
 use zbus::object_server::SignalEmitter;
@@ -24,6 +25,12 @@ const AUTO_SOUND_ID: i32 = 6;
 const LOG_SEPARATOR_ID: i32 = 7;
 const LOG_LEVEL_MENU_ID: i32 = 8;
 const LOG_LEVEL_IDS: [i32; LOG_LEVELS.len()] = [9, 10, 11, 12, 13, 14];
+const HOTKEYS_MENU_ID: i32 = 19;
+const HOTKEY_ITEMS: [(i32, HotkeyField); 3] = [
+    (20, HotkeyField::Switch),
+    (21, HotkeyField::Teach),
+    (22, HotkeyField::AutoSwitch),
+];
 const SETTING_IDS: [i32; 4] = [
     AUTO_SWITCH_ID,
     PATTERN_SWITCH_ID,
@@ -33,6 +40,8 @@ const SETTING_IDS: [i32; 4] = [
 const REVISION: u32 = 1;
 const PROTOCOL_VERSION: u32 = 3;
 const CLICKED: &str = "clicked";
+const MENU_INTERFACE: &str = "com.canonical.dbusmenu";
+const ITEMS_PROPERTIES_UPDATED: &str = "ItemsPropertiesUpdated";
 
 pub(super) type Properties = HashMap<String, OwnedValue>;
 pub(super) type Layout = (i32, Properties, Vec<OwnedValue>);
@@ -54,14 +63,27 @@ enum AutoSwitchAvailability {
     UnknownLayoutCount,
 }
 
+impl AutoSwitchAvailability {
+    fn unavailable_reason(self) -> &'static str {
+        match self {
+            Self::Available => "",
+            Self::MissingDictionaries => "Both dictionaries must be configured.",
+            Self::TooManyLayouts => "Auto-switch requires at most two KDE layouts.",
+            Self::UnknownLayoutCount => "Cannot read KDE layouts.",
+        }
+    }
+}
+
 struct MenuState {
     settings: RuntimeSettings,
     availability: AutoSwitchAvailability,
     log_level: log::LevelFilter,
+    hotkeys: Hotkeys,
 }
 
 pub(super) struct RuntimeMenu {
     sender: InputEventSender,
+    tray_events: super::TrayEvents,
     state: Mutex<MenuState>,
     config_file: Arc<ConfigurationFile>,
     download_menu: Option<Mutex<DownloadMenu>>,
@@ -74,6 +96,7 @@ pub(super) struct RuntimeMenu {
 impl RuntimeMenu {
     pub(super) fn new(
         sender: InputEventSender,
+        tray_events: super::TrayEvents,
         config: &Configuration,
         config_file: ConfigurationFile,
         is_dictionary_pair_loaded: bool,
@@ -82,10 +105,12 @@ impl RuntimeMenu {
     ) -> Self {
         Self {
             sender,
+            tray_events,
             state: Mutex::new(MenuState {
                 settings: config.into(),
                 availability: AutoSwitchAvailability::UnknownLayoutCount,
                 log_level: config.log_level,
+                hotkeys: config.hotkeys(),
             }),
             download_menu: (!is_dictionary_pair_loaded).then(|| {
                 Mutex::new(DownloadMenu::new(
@@ -120,12 +145,12 @@ impl RuntimeMenu {
         is_changed
     }
 
-    fn toggle(&self, setting: RuntimeSetting) -> zbus::fdo::Result<()> {
+    fn toggle(&self, setting: RuntimeSetting) -> zbus::fdo::Result<AutoSwitchAvailability> {
         let mut state = self.state.lock().unwrap();
         if matches!(setting, RuntimeSetting::AutoSwitch) && !state.settings.is_auto_switch {
             self.refresh_availability(&mut state);
             if state.availability != AutoSwitchAvailability::Available {
-                return Ok(());
+                return Ok(state.availability);
             }
         }
         let (reply, result) = mpsc::channel();
@@ -140,7 +165,7 @@ impl RuntimeMenu {
         if let Err(error) = self.config_file.save_setting(setting, state.settings) {
             log_save_error(error);
         }
-        Ok(())
+        Ok(AutoSwitchAvailability::Available)
     }
 
     fn select_log_level(&self, id: i32, level: log::LevelFilter) -> Vec<(i32, Properties)> {
@@ -172,6 +197,20 @@ impl RuntimeMenu {
         let is_checked = self.state.lock().unwrap().log_level == level;
         properties.insert("toggle-state".into(), i32::from(is_checked).into());
         properties
+    }
+
+    fn hotkey_properties(&self, field: HotkeyField) -> Properties {
+        let hotkey = self.state.lock().unwrap().hotkeys.get(field);
+        item_properties(&format!("{}\t{hotkey}", hotkey_label(field)), true)
+    }
+
+    fn save_hotkey(&self, field: HotkeyField, hotkey: Hotkey) -> io::Result<()> {
+        let mut state = self.state.lock().unwrap();
+        state.hotkeys = state
+            .hotkeys
+            .with(field, hotkey)
+            .map_err(io::Error::other)?;
+        self.config_file.save_hotkey(field, hotkey)
     }
 
     fn properties(&self, setting: RuntimeSetting) -> Properties {
@@ -236,6 +275,20 @@ fn log_level(id: i32) -> Option<(&'static str, log::LevelFilter)> {
         .find_map(|(item_id, level)| (item_id == id).then_some(level))
 }
 
+fn hotkey_field(id: i32) -> Option<HotkeyField> {
+    HOTKEY_ITEMS
+        .into_iter()
+        .find_map(|(item_id, field)| (item_id == id).then_some(field))
+}
+
+pub(super) fn hotkey_label(field: HotkeyField) -> &'static str {
+    match field {
+        HotkeyField::Switch => "Switch",
+        HotkeyField::Teach => "Teach modifier",
+        HotkeyField::AutoSwitch => "Toggle auto-switch",
+    }
+}
+
 pub(super) fn item_properties(label: &str, is_enabled: bool) -> Properties {
     HashMap::from([
         ("label".into(), Str::from(label).into()),
@@ -280,6 +333,83 @@ impl Menu {
         })
     }
 
+    pub(super) fn toggle_auto_switch(connection: &zbus::blocking::Connection) -> zbus::Result<()> {
+        let interface = connection
+            .object_server()
+            .interface::<_, Self>(super::MENU_PATH)?;
+        let (availability, update) = {
+            // Serialize the state change and its signal with DBusMenu clicks.
+            let menu = interface.get_mut();
+            let Some(runtime) = &menu.runtime else {
+                return Ok(());
+            };
+            let availability = runtime.toggle(RuntimeSetting::AutoSwitch)?;
+            let update = publish_properties(
+                connection,
+                AUTO_SWITCH_ID,
+                runtime.properties(RuntimeSetting::AutoSwitch),
+            );
+            (availability, update)
+        };
+        if availability != AutoSwitchAvailability::Available {
+            super::notify(
+                connection,
+                "Cannot enable dictionary auto-switch",
+                availability.unavailable_reason(),
+            )?;
+        }
+        update
+    }
+
+    pub(super) fn start_hotkey_recording(&self, request: RecordingRequest) -> bool {
+        self.runtime.as_ref().is_some_and(|runtime| {
+            runtime
+                .sender
+                .send(InputEventMessage::StartHotkeyRecording(request))
+        })
+    }
+
+    pub(super) fn cancel_hotkey_recording(&self, request: RecordingRequest) {
+        if let Some(runtime) = &self.runtime {
+            runtime
+                .sender
+                .send(InputEventMessage::CancelHotkeyRecording(request));
+        }
+    }
+
+    pub(super) fn tray_events(&self) -> Option<super::TrayEvents> {
+        self.runtime
+            .as_ref()
+            .map(|runtime| runtime.tray_events.clone())
+    }
+
+    pub(super) fn save_hotkey(
+        &self,
+        connection: &zbus::blocking::Connection,
+        field: HotkeyField,
+        hotkey: Hotkey,
+    ) -> bool {
+        let Some(runtime) = &self.runtime else {
+            return false;
+        };
+        let is_saved = match runtime.save_hotkey(field, hotkey) {
+            Ok(()) => true,
+            Err(error) => {
+                log_save_error(error);
+                false
+            }
+        };
+        let id = HOTKEY_ITEMS
+            .iter()
+            .find(|(_, item)| *item == field)
+            .unwrap()
+            .0;
+        if let Err(error) = publish_properties(connection, id, runtime.hotkey_properties(field)) {
+            log::warn!("true-switcher: cannot update hotkey menu: {error}");
+        }
+        is_saved
+    }
+
     fn download_menu(&self) -> Option<std::sync::MutexGuard<'_, DownloadMenu>> {
         self.runtime
             .as_ref()?
@@ -297,7 +427,7 @@ impl Menu {
         let mut ids = Vec::new();
         if self.runtime.is_some() {
             ids.extend(SETTING_IDS);
-            ids.extend([LOG_LEVEL_MENU_ID, LOG_SEPARATOR_ID]);
+            ids.extend([LOG_LEVEL_MENU_ID, LOG_SEPARATOR_ID, HOTKEYS_MENU_ID]);
         }
         ids.extend([RELOAD_ID, QUIT_ID]);
         ids
@@ -307,6 +437,7 @@ impl Menu {
         let mut ids = self.root_children();
         if self.runtime.is_some() {
             ids.extend(LOG_LEVEL_IDS);
+            ids.extend(HOTKEY_ITEMS.map(|(id, _)| id));
         }
         if let Some(menu) = self.download_menu() {
             ids.push(DOWNLOAD_MENU_ID);
@@ -324,6 +455,7 @@ impl Menu {
             (_, 0) => Vec::new(),
             (ROOT_ID, _) => self.root_children(),
             (LOG_LEVEL_MENU_ID, _) => LOG_LEVEL_IDS.to_vec(),
+            (HOTKEYS_MENU_ID, _) => HOTKEY_ITEMS.map(|(id, _)| id).to_vec(),
             (AUTO_SWITCH_ID, _) if self.download_menu().is_some() => vec![DOWNLOAD_MENU_ID],
             _ => self
                 .download_menu()
@@ -362,8 +494,11 @@ impl Menu {
                     .await
                     .map_err(|error| zbus::fdo::Error::Failed(error.to_string()));
             }
-            if matches!(id, LOG_LEVEL_MENU_ID | LOG_SEPARATOR_ID) {
+            if matches!(id, LOG_LEVEL_MENU_ID | LOG_SEPARATOR_ID | HOTKEYS_MENU_ID) {
                 return Ok(());
+            }
+            if let Some(field) = hotkey_field(id) {
+                return runtime.tray_events.record_hotkey(field);
             }
             if runtime.download_menu.is_some() && id == AUTO_SWITCH_ID {
                 return Ok(());
@@ -464,11 +599,13 @@ impl Menu {
             QUIT_ID => item_properties("Quit", true),
             LOG_SEPARATOR_ID if self.runtime.is_some() => separator_properties(),
             LOG_LEVEL_MENU_ID if self.runtime.is_some() => submenu_properties("Log level"),
-            _ => match (&self.runtime, setting(id), log_level(id)) {
-                (Some(runtime), Some(setting), _) => runtime.properties(setting),
-                (Some(runtime), _, Some((label, level))) => {
+            HOTKEYS_MENU_ID if self.runtime.is_some() => submenu_properties("Edit hotkeys"),
+            _ => match (&self.runtime, setting(id), log_level(id), hotkey_field(id)) {
+                (Some(runtime), Some(setting), _, _) => runtime.properties(setting),
+                (Some(runtime), _, Some((label, level)), _) => {
                     runtime.log_level_properties(label, level)
                 }
+                (Some(runtime), _, _, Some(field)) => runtime.hotkey_properties(field),
                 _ => self
                     .download_menu()
                     .and_then(|menu| menu.properties(id))
@@ -480,6 +617,20 @@ impl Menu {
         }
         Ok(properties)
     }
+}
+
+fn publish_properties(
+    connection: &zbus::blocking::Connection,
+    id: i32,
+    properties: Properties,
+) -> zbus::Result<()> {
+    connection.emit_signal(
+        None::<&str>,
+        super::MENU_PATH,
+        MENU_INTERFACE,
+        ITEMS_PROPERTIES_UPDATED,
+        &(vec![(id, properties)], Vec::<(i32, Vec<String>)>::new()),
+    )
 }
 
 #[zbus::interface(name = "com.canonical.dbusmenu", spawn = false)]
@@ -557,7 +708,7 @@ impl Menu {
     }
 
     async fn event(
-        &self,
+        &mut self,
         id: i32,
         event_id: &str,
         data: OwnedValue,
@@ -569,7 +720,7 @@ impl Menu {
     }
 
     async fn event_group(
-        &self,
+        &mut self,
         events: Vec<Event>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Vec<i32> {

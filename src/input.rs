@@ -10,6 +10,8 @@ use evdev::{EventType, InputEvent, KeyCode, SynchronizationCode, raw_stream::Raw
 mod correction;
 mod device_watch;
 mod devices;
+mod hotkey;
+mod hotkey_recording;
 mod interception;
 mod keyboard;
 mod pending;
@@ -17,6 +19,8 @@ mod pointer;
 use pending::PendingSwitch;
 
 use correction::CorrectionState;
+use hotkey::HotkeyMatcher;
+use hotkey_recording::{Capture, Recording};
 use interception::InterceptionState;
 #[cfg(test)]
 use interception::Interceptor;
@@ -27,11 +31,13 @@ use keyboard::Source;
 
 use crate::config::{Configuration, RuntimeSetting, RuntimeSettings};
 use crate::history::{History, HistoryEvent};
+use crate::hotkeys::{Hotkey, HotkeyField, Hotkeys, Modifiers, RecordingRequest, RecordingUpdate};
 use crate::input_events::{InputEventMessage, InputEventSender, InputEvents};
 use crate::key_codes::is_text_key;
 use crate::layout::Layout;
 use crate::lifecycle::{Lifecycle, ProcessingError, ProcessingResult, ShutdownReason};
 use crate::switch_rules::{AutoSwitch, AutoSwitchDecision, AutoSwitchKind};
+use crate::tray::TrayEvents;
 use crate::word::ChainMember;
 
 const MODIFIERS: [KeyCode; 8] = [
@@ -119,7 +125,10 @@ pub struct Input {
     observed_layout: Option<Arc<crate::layout::Layout>>,
     events: InputEvents,
     correction: CorrectionState,
-    switch_key: KeyCode,
+    hotkeys: Hotkeys,
+    hotkey_matcher: HotkeyMatcher,
+    hotkey_recording: Option<Recording>,
+    tray_events: TrayEvents,
     pending: PendingSwitch,
     is_backing_off: bool,
     mouse_motion_pause: Duration,
@@ -133,6 +142,7 @@ impl Input {
         config: &Configuration,
         statistics: crate::statistics::Statistics,
         auto_switch: AutoSwitch,
+        tray_events: TrayEvents,
     ) -> io::Result<Self> {
         let mut input = Self {
             keyboard_input: KeyboardInput::default(),
@@ -145,7 +155,10 @@ impl Input {
             observed_layout: None,
             events,
             correction: CorrectionState::default(),
-            switch_key: config.switch_key,
+            hotkeys: config.hotkeys(),
+            hotkey_matcher: HotkeyMatcher::default(),
+            hotkey_recording: None,
+            tray_events,
             pending: PendingSwitch::default(),
             is_backing_off: false,
             mouse_motion_pause: Duration::from_millis(config.mouse_motion_pause_ms),
@@ -350,10 +363,9 @@ impl Input {
             return false;
         };
         self.keyboard_input.held_keys().any(|(index, code)| {
-            !MODIFIERS.contains(&KeyCode::new(code))
-                && !(self.pending.is_original_key_held()
-                    && index == switch_source
-                    && code == self.switch_key.0)
+            let key = KeyCode::new(code);
+            !MODIFIERS.contains(&key)
+                && !(index == switch_source && self.pending.original_key() == Some(key))
         })
     }
 
@@ -375,7 +387,9 @@ impl Input {
     ) -> ProcessingResult<()> {
         self.drain_events(state.as_deref_mut())?;
         self.synchronize_history(state.as_deref());
-        self.update_back_off(Instant::now());
+        let now = Instant::now();
+        self.expire_hotkey_recording(now);
+        self.update_back_off(now);
         self.lifecycle.check()
     }
 
@@ -420,7 +434,15 @@ impl Input {
         } else {
             self.keyboard_input.hold_deadline()
         };
-        let deadline = deadline.into_iter().chain(hold_deadline).min();
+        let recording_deadline = self
+            .hotkey_recording
+            .as_ref()
+            .map(|recording| recording.deadline);
+        let deadline = deadline
+            .into_iter()
+            .chain(hold_deadline)
+            .chain(recording_deadline)
+            .min();
         if let Some(event) = self.events.wait(deadline)? {
             self.process_message(event, state.as_deref_mut())?;
         }
@@ -433,9 +455,15 @@ impl Input {
         state: Option<&mut InterceptionState>,
     ) -> ProcessingResult<()> {
         let is_captured = state.as_ref().is_some_and(|state| state.is_captured);
+        let at = match &event {
+            InputEventMessage::Keyboard(_, event) => event.instant(),
+            InputEventMessage::PointerPressed(at) => *at,
+            _ => Instant::now(),
+        };
+        self.expire_hotkey_recording(at);
         match event {
             InputEventMessage::Keyboard(index, event) => {
-                self.process_at(index, event, event.instant(), state)?
+                self.process_at(index, event, at, state)?
             }
             InputEventMessage::DeviceError(error) => return Err(error.into()),
             InputEventMessage::DevicesChanged(at) => self.devices_changed(at),
@@ -452,9 +480,19 @@ impl Input {
                 self.lifecycle.shutdown(reason);
                 self.cancel_processing();
             }
-            InputEventMessage::FocusChanged
-            | InputEventMessage::PointerPressed
-            | InputEventMessage::PointerEventsLost => self.request_history_reset(),
+            InputEventMessage::FocusChanged | InputEventMessage::PointerEventsLost => {
+                self.request_history_reset();
+            }
+            InputEventMessage::PointerPressed(at) => {
+                self.request_history_reset();
+                if self
+                    .hotkey_recording
+                    .as_ref()
+                    .is_some_and(|recording| at >= recording.request.started_at)
+                {
+                    self.cancel_hotkey_recording(RecordingUpdate::CancelledByUser);
+                }
+            }
             InputEventMessage::MouseMoved(at) => {
                 if !self.mouse_motion_pause.is_zero() {
                     self.last_mouse_motion = self.last_mouse_motion.max(Some(at));
@@ -474,6 +512,23 @@ impl Input {
             InputEventMessage::ToggleSetting(setting, reply) => {
                 self.toggle_setting(setting);
                 let _ = reply.send(self.settings);
+            }
+            InputEventMessage::StartHotkeyRecording(request) => {
+                if self.lifecycle == Lifecycle::Running {
+                    self.start_hotkey_recording(request);
+                } else {
+                    self.tray_events
+                        .hotkey_update(request, RecordingUpdate::Cancelled);
+                }
+            }
+            InputEventMessage::CancelHotkeyRecording(request) => {
+                if self
+                    .hotkey_recording
+                    .as_ref()
+                    .is_some_and(|recording| recording.request == request)
+                {
+                    self.cancel_hotkey_recording(RecordingUpdate::Cancelled);
+                }
             }
             InputEventMessage::CorrectionFinished { result, layout } => {
                 self.accept_layout(layout.clone(), true);
@@ -508,6 +563,7 @@ impl Input {
     }
 
     fn cancel_processing(&mut self) {
+        self.cancel_hotkey_recording(RecordingUpdate::Cancelled);
         self.reset_history();
         self.pending.cancel();
         self.correction.request_cancel();
@@ -585,6 +641,12 @@ impl Input {
         let value = event.value();
         let is_captured = state.as_ref().is_some_and(|state| state.is_captured);
         self.update_back_off(now);
+        let is_fresh = value == 1 && !self.keyboard_input.is_key_held(index, key.0);
+        let before = if MODIFIERS.contains(&key) {
+            self.keyboard_input.modifiers()
+        } else {
+            Modifiers::default()
+        };
         let is_hold = self.keyboard_input.update(index, event, now);
         if let Some(recording) = state.and_then(|state| state.recording.as_mut()) {
             recording.record(index, key.0, value);
@@ -592,8 +654,38 @@ impl Input {
         if self.lifecycle != Lifecycle::Running {
             return Ok(());
         }
+        let held = self.keyboard_input.modifiers();
+        if self.hotkey_recording.is_some() {
+            if !is_captured && !self.keyboard_input.is_grabbed(index) {
+                self.record_hotkey_event(key, value, is_fresh, held, now);
+            }
+            return Ok(());
+        }
+        let hotkey = self
+            .hotkey_matcher
+            .event(key, value, is_fresh, before, held);
+        let is_hotkey_allowed = !is_captured && !self.keyboard_input.is_grabbed(index);
+        if is_hotkey_allowed && hotkey == Some(self.hotkeys.auto_switch) {
+            if self.tray_events.toggle_auto_switch() && self.settings.is_auto_switch {
+                self.pending.cancel_auto_kind(AutoSwitchKind::Dictionary);
+            }
+            return Ok(());
+        }
         if is_hold {
             self.start_back_off();
+        }
+        if value == 0
+            && self.pending.source() == Some(index)
+            && self.pending.original_key() == Some(key)
+        {
+            self.pending.release_original_key();
+        }
+        if is_hotkey_allowed
+            && let Some(hotkey) = hotkey
+            && self.process_manual_hotkey(index, hotkey)
+        {
+            self.update_back_off(now);
+            return Ok(());
         }
         if self.is_backing_off {
             if value == 0 {
@@ -623,15 +715,6 @@ impl Input {
             self.request_history_reset();
         }
         if is_captured || self.keyboard_input.is_grabbed(index) {
-            return Ok(());
-        }
-        if key == self.switch_key {
-            if value == 0 && self.pending.source() == Some(index) {
-                self.pending.release_original_key();
-            }
-            if value == 1 {
-                self.request_manual_switch(index);
-            }
             return Ok(());
         }
         self.process_text_event(index, key, value, is_hard_separator, now);
@@ -784,23 +867,100 @@ impl Input {
         self.keyboard_input.has_shortcut_modifier() && !MODIFIERS.contains(&key)
     }
 
-    fn request_manual_switch(&mut self, source: usize) {
+    fn process_manual_hotkey(&mut self, source: usize, hotkey: Hotkey) -> bool {
+        let is_learning = hotkey == self.hotkeys.teach();
+        if !is_learning && hotkey != self.hotkeys.switch {
+            return false;
+        }
+        if self.is_backing_off && !self.can_switch_during_back_off(source, hotkey) {
+            return false;
+        }
+        self.request_manual_switch(source, hotkey.key, is_learning);
+        true
+    }
+
+    fn can_switch_during_back_off(&self, source: usize, hotkey: Hotkey) -> bool {
+        self.keyboard_input.all_released()
+            || (self.keyboard_input.has_shortcut_modifier()
+                && self.keyboard_input.held_keys().all(|(index, code)| {
+                    let key = KeyCode::new(code);
+                    MODIFIERS.contains(&key) || (index == source && hotkey.key == Some(key))
+                }))
+    }
+
+    fn apply_hotkey(&mut self, field: HotkeyField, hotkey: Hotkey) -> Result<(), String> {
+        self.hotkeys = self.hotkeys.with(field, hotkey)?;
+        self.hotkey_matcher = HotkeyMatcher::default();
+        Ok(())
+    }
+
+    fn start_hotkey_recording(&mut self, request: RecordingRequest) {
+        self.cancel_hotkey_recording(RecordingUpdate::Cancelled);
+        self.request_history_reset();
+        self.pending.cancel();
+        self.hotkey_matcher = HotkeyMatcher::default();
+        self.hotkey_recording = Some(Recording::new(request, Instant::now()));
+    }
+
+    fn cancel_hotkey_recording(&mut self, update: RecordingUpdate) {
+        if let Some(recording) = self.hotkey_recording.take() {
+            self.tray_events.hotkey_update(recording.request, update);
+        }
+    }
+
+    fn expire_hotkey_recording(&mut self, now: Instant) {
+        if self
+            .hotkey_recording
+            .as_ref()
+            .is_some_and(|recording| now >= recording.deadline)
+        {
+            self.cancel_hotkey_recording(RecordingUpdate::TimedOut);
+        }
+    }
+
+    fn record_hotkey_event(
+        &mut self,
+        key: KeyCode,
+        value: i32,
+        is_fresh: bool,
+        held: Modifiers,
+        now: Instant,
+    ) {
+        let recording = self
+            .hotkey_recording
+            .as_mut()
+            .expect("active hotkey recording");
+        let request = recording.request;
+        let is_all_released = value == 0 && self.keyboard_input.all_released();
+        match recording.event(key, value, is_fresh, held, is_all_released, now) {
+            Some(Capture::Preview(hotkey)) => self
+                .tray_events
+                .hotkey_update(request, RecordingUpdate::Preview(hotkey)),
+            Some(Capture::ModifiersOnly) => self
+                .tray_events
+                .hotkey_update(request, RecordingUpdate::ModifiersOnly),
+            Some(Capture::AwaitingModifiers) => self
+                .tray_events
+                .hotkey_update(request, RecordingUpdate::AwaitingModifiers),
+            Some(Capture::Accept(hotkey)) => {
+                self.hotkey_recording = None;
+                let update = match self.apply_hotkey(request.field, hotkey) {
+                    Ok(()) => RecordingUpdate::Applied(hotkey),
+                    Err(error) => RecordingUpdate::Conflict(error),
+                };
+                self.tray_events.hotkey_update(request, update);
+            }
+            Some(Capture::Cancel) => self.cancel_hotkey_recording(RecordingUpdate::CancelledByUser),
+            None => {}
+        }
+    }
+
+    fn request_manual_switch(&mut self, source: usize, key: Option<KeyCode>, is_learning: bool) {
         if self.correction.is_active() || self.latest_word().is_some_and(|word| word.has_dead_key) {
             return;
         }
-        let mut is_learning = false;
-        for (index, code) in self.keyboard_input.held_keys() {
-            let key = KeyCode::new(code);
-            if (index == source && key == self.switch_key) || !MODIFIERS.contains(&key) {
-                continue;
-            }
-            if !is_shift(key) {
-                return;
-            }
-            is_learning = true;
-        }
         if self.pending.is_none() || (is_learning && self.pending.is_auto()) {
-            self.pending = PendingSwitch::manual(source, is_learning);
+            self.pending = PendingSwitch::manual(source, key, is_learning);
         }
     }
 
@@ -1200,8 +1360,11 @@ pub(crate) mod tests {
             observed_layout: None,
             events,
             correction: CorrectionState::default(),
-            switch_key: KeyCode::KEY_PAUSE,
-            pending: PendingSwitch::manual(0, false),
+            hotkeys: Hotkeys::default(),
+            hotkey_matcher: HotkeyMatcher::default(),
+            hotkey_recording: None,
+            tray_events: crate::tray::TrayEvents::new().0,
+            pending: PendingSwitch::manual(0, Some(KeyCode::KEY_PAUSE), false),
             is_backing_off: false,
             mouse_motion_pause: Duration::from_millis(crate::config::DEFAULT_MOUSE_MOTION_PAUSE_MS),
             last_mouse_motion: None,
@@ -1517,7 +1680,7 @@ patterns = ['^\.тф']
             Some((layout("us"), AutoSwitchKind::Regex)),
             Instant::now(),
         );
-        sender.send(InputEventMessage::PointerPressed);
+        sender.send(InputEventMessage::PointerPressed(Instant::now()));
         input.process_available_events(None).unwrap();
         assert!(input.latest_word().is_none());
         assert!(input.pending.is_none());
@@ -1690,7 +1853,7 @@ patterns = ['^\.тф']
         press(&mut input, KeyCode::KEY_A);
         event_at(&mut input, 0, KeyCode::KEY_A, 0, Instant::now());
         let mut interception = Interceptor::enter(&mut input).unwrap().unwrap();
-        sender.send(InputEventMessage::PointerPressed);
+        sender.send(InputEventMessage::PointerPressed(Instant::now()));
         assert!(interception.wait_for_correction().unwrap().is_none());
         assert!(interception.take_cancel_request());
         assert!(interception.input().latest_word().is_none());
@@ -1723,7 +1886,7 @@ patterns = ['^\.тф']
         ));
 
         assert_eq!(input.pending.source(), Some(0));
-        assert!(!input.pending.is_original_key_held());
+        assert!(input.pending.original_key().is_none());
         assert!(!input.keyboard_input.is_key_held(0, KeyCode::KEY_PAUSE.0));
         assert!(input.events.available().unwrap().is_none());
     }
@@ -2117,7 +2280,7 @@ patterns = ['^\.тф']
             assert!(input.latest_word().is_none());
             assert!(input.history.word_before_latest(1).is_none());
             assert!(input.pending.is_none());
-            assert!(!input.pending.is_original_key_held());
+            assert!(input.pending.original_key().is_none());
             assert!(source.borrow().writes.is_empty());
             event_at(&mut input, 0, key, 0, now);
             assert!(!input.is_backing_off);
@@ -2302,6 +2465,7 @@ patterns = ['^\.тф']
         assert!(input.pending.is_some());
         assert!(!input.is_auto_request());
         input.pending.cancel();
+        statistics_event(input, KeyCode::KEY_PAUSE, 0);
         input.begin_correction(1, Some(layout(target)));
         input
             .process_message(
@@ -3712,6 +3876,351 @@ threshold = 7.0
     }
 
     #[test]
+    fn invalid_teach_key_discards_the_gesture_until_every_key_is_released() {
+        use crate::tray::TrayEvent::HotkeyUpdate;
+
+        let mut input = auto_input_with_patterns("");
+        let (sender, events) = TrayEvents::new();
+        input.tray_events = sender;
+        let request = RecordingRequest::new(HotkeyField::Teach, Instant::now());
+        input
+            .process_message(InputEventMessage::StartHotkeyRecording(request), None)
+            .unwrap();
+        let ctrl = KeyCode::KEY_LEFTCTRL;
+        let alt = KeyCode::KEY_LEFTALT;
+        let shift = KeyCode::KEY_LEFTSHIFT;
+        for (key, value) in [
+            (ctrl, 1),
+            (KeyCode::KEY_A, 1),
+            (shift, 1),
+            (ctrl, 0),
+            (shift, 0),
+        ] {
+            statistics_event(&mut input, key, value);
+        }
+        assert!(input.hotkey_recording.is_some());
+        assert_eq!(input.hotkeys, Hotkeys::default());
+        let updates: Vec<_> = events.try_iter().collect();
+        assert!(matches!(
+            updates.as_slice(),
+            [
+                HotkeyUpdate(_, RecordingUpdate::Preview(_)),
+                HotkeyUpdate(_, RecordingUpdate::ModifiersOnly),
+            ]
+        ));
+
+        statistics_event(&mut input, KeyCode::KEY_A, 0);
+        assert!(matches!(events.try_recv(),
+            Ok(HotkeyUpdate(recording, RecordingUpdate::AwaitingModifiers)) if recording == request
+        ));
+        assert!(input.hotkey_recording.is_some());
+        assert_eq!(input.hotkeys, Hotkeys::default());
+        for (key, value) in [(ctrl, 1), (alt, 1), (ctrl, 0), (shift, 1), (alt, 0)] {
+            statistics_event(&mut input, key, value);
+        }
+        assert!(input.hotkey_recording.is_some());
+        statistics_event(&mut input, shift, 0);
+        let expected: Hotkey = "Alt+Shift".parse().unwrap();
+        assert_eq!(input.hotkeys.get(HotkeyField::Teach), expected);
+        assert!(input.pending.is_none());
+        assert!(input.latest_word().is_none());
+        assert!(matches!(events.try_iter().last(),
+            Some(HotkeyUpdate(recording, RecordingUpdate::Applied(hotkey)))
+                if recording == request && hotkey == expected));
+    }
+
+    #[test]
+    fn ordinary_key_uses_current_modifiers_and_conflicts_keep_the_old_hotkey() {
+        let mut input = auto_input_with_patterns("");
+        let (sender, events) = TrayEvents::new();
+        input.tray_events = sender;
+        let start = |input: &mut Input| {
+            input
+                .process_message(
+                    InputEventMessage::StartHotkeyRecording(RecordingRequest::new(
+                        HotkeyField::AutoSwitch,
+                        Instant::now(),
+                    )),
+                    None,
+                )
+                .unwrap();
+        };
+        start(&mut input);
+        for (key, value) in [
+            (KeyCode::KEY_LEFTCTRL, 1),
+            (KeyCode::KEY_LEFTALT, 1),
+            (KeyCode::KEY_LEFTALT, 0),
+            (KeyCode::KEY_F9, 1),
+            (KeyCode::KEY_F9, 0),
+            (KeyCode::KEY_LEFTCTRL, 0),
+        ] {
+            statistics_event(&mut input, key, value);
+        }
+        let expected = "Ctrl+KEY_F9".parse().unwrap();
+        assert_eq!(input.hotkeys.auto_switch, expected);
+        assert!(matches!(events.try_iter().last(),
+            Some(crate::tray::TrayEvent::HotkeyUpdate(_, RecordingUpdate::Applied(hotkey))) if hotkey == expected));
+        start(&mut input);
+        statistics_event(&mut input, KeyCode::KEY_PAUSE, 1);
+        assert!(input.pending.is_none());
+        assert_eq!(input.hotkeys.auto_switch, expected);
+        assert!(matches!(events.try_iter().last(),
+            Some(crate::tray::TrayEvent::HotkeyUpdate(_, RecordingUpdate::Conflict(error))) if error.contains("auto_switch_hotkey")));
+    }
+
+    #[test]
+    fn cancels_hotkey_recording_for_pointer_escape_and_timeout() {
+        let mut input = auto_input_with_patterns("");
+        let (sender, events) = TrayEvents::new();
+        input.tray_events = sender;
+        for action in 0..4 {
+            let request = RecordingRequest::new(HotkeyField::Switch, Instant::now());
+            input
+                .process_message(InputEventMessage::StartHotkeyRecording(request), None)
+                .unwrap();
+            match action {
+                0 => {
+                    input
+                        .process_message(
+                            InputEventMessage::PointerPressed(
+                                request.started_at - Duration::from_millis(1),
+                            ),
+                            None,
+                        )
+                        .unwrap();
+                    assert!(input.hotkey_recording.is_some());
+                    input
+                        .process_message(InputEventMessage::PointerPressed(Instant::now()), None)
+                        .unwrap();
+                }
+                1 | 2 => {
+                    if action == 2 {
+                        statistics_event(&mut input, KeyCode::KEY_LEFTCTRL, 1);
+                    }
+                    statistics_event(&mut input, KeyCode::KEY_ESC, 1);
+                    statistics_event(&mut input, KeyCode::KEY_ESC, 0);
+                    if action == 2 {
+                        statistics_event(&mut input, KeyCode::KEY_LEFTCTRL, 0);
+                    }
+                }
+                _ => {
+                    input.hotkey_recording.as_mut().unwrap().deadline = Instant::now();
+                    input.wait_for_events(None, None).unwrap();
+                }
+            }
+            assert!(input.hotkey_recording.is_none());
+            assert_eq!(input.hotkeys, Hotkeys::default());
+            let Some(crate::tray::TrayEvent::HotkeyUpdate(recording, update)) =
+                events.try_iter().last()
+            else {
+                panic!("Expected a recording update");
+            };
+            assert_eq!(recording, request);
+            assert!(matches!(
+                (action, update),
+                (0..=2, RecordingUpdate::CancelledByUser) | (3, RecordingUpdate::TimedOut)
+            ));
+        }
+    }
+
+    #[test]
+    fn fresh_presses_extend_recording_inactivity_deadline() {
+        let mut input = auto_input_with_patterns("");
+        let (sender, events) = TrayEvents::new();
+        input.tray_events = sender;
+        let now = Instant::now();
+        let request = RecordingRequest::new(HotkeyField::Teach, now);
+        input.hotkey_recording = Some(Recording::new(request, now));
+        let deadline = |input: &Input| input.hotkey_recording.as_ref().unwrap().deadline;
+        assert_eq!(deadline(&input), now + Duration::from_secs(8));
+
+        let modifier_at = now + Duration::from_secs(6);
+        event_at(&mut input, 0, KeyCode::KEY_LEFTSHIFT, 1, modifier_at);
+        assert_eq!(deadline(&input), modifier_at + Duration::from_secs(8));
+        let ordinary_at = now + Duration::from_secs(12);
+        event_at(&mut input, 0, KeyCode::KEY_A, 1, ordinary_at);
+        let extended = ordinary_at + Duration::from_secs(8);
+        assert_eq!(deadline(&input), extended);
+        for (value, secs) in [(2, 13), (0, 14)] {
+            event_at(
+                &mut input,
+                0,
+                KeyCode::KEY_A,
+                value,
+                now + Duration::from_secs(secs),
+            );
+            assert_eq!(deadline(&input), extended);
+        }
+
+        input.expire_hotkey_recording(extended - TEST_STEP);
+        assert!(input.hotkey_recording.is_some());
+        input.expire_hotkey_recording(extended);
+        assert!(input.hotkey_recording.is_none());
+        assert!(matches!(events.try_iter().last(),
+            Some(crate::tray::TrayEvent::HotkeyUpdate(recording, RecordingUpdate::TimedOut))
+                if recording == request
+        ));
+    }
+
+    #[test]
+    fn remapped_manual_switch_and_teach_use_exact_modifiers_and_preserve_shift_in_text() {
+        let mut input = auto_input_with_patterns("");
+        let ctrl = KeyCode::KEY_RIGHTCTRL;
+        let alt = KeyCode::KEY_LEFTALT;
+        let shift = KeyCode::KEY_RIGHTSHIFT;
+        let f9 = KeyCode::KEY_F9;
+        input
+            .apply_hotkey(HotkeyField::Switch, "Ctrl+KEY_F9".parse().unwrap())
+            .unwrap();
+        input
+            .apply_hotkey(HotkeyField::Teach, "Alt".parse().unwrap())
+            .unwrap();
+        for (key, value) in [
+            (shift, 1),
+            (KeyCode::KEY_A, 1),
+            (KeyCode::KEY_A, 0),
+            (shift, 0),
+        ] {
+            statistics_event(&mut input, key, value);
+        }
+        assert!(input.latest_word().unwrap().entries[0].stroke.shift);
+        for (key, value) in [
+            (KeyCode::KEY_PAUSE, 1),
+            (KeyCode::KEY_PAUSE, 0),
+            (f9, 1),
+            (f9, 0),
+        ] {
+            statistics_event(&mut input, key, value);
+        }
+        assert!(input.pending.is_none());
+        for (key, value) in [(ctrl, 1), (alt, 1), (f9, 1)] {
+            statistics_event(&mut input, key, value);
+        }
+        assert!(input.switch_request().unwrap().is_learning);
+        assert!(input.latest_word().is_some());
+        assert_eq!(input.pending.original_key(), Some(f9));
+        input
+            .apply_hotkey(HotkeyField::Switch, "Ctrl".parse().unwrap())
+            .unwrap();
+        for key in [f9, alt, ctrl] {
+            statistics_event(&mut input, key, 0);
+        }
+        assert!(input.pending.original_key().is_none());
+        input.pending.cancel();
+        for (key, value) in [(ctrl, 1), (alt, 1), (ctrl, 0)] {
+            statistics_event(&mut input, key, value);
+        }
+        assert!(input.pending.is_none());
+        statistics_event(&mut input, alt, 0);
+        assert!(input.switch_request().unwrap().is_learning);
+        assert!(input.pending.original_key().is_none());
+        input.pending.cancel();
+        statistics_event(&mut input, ctrl, 1);
+        statistics_event(&mut input, ctrl, 0);
+        assert!(!input.switch_request().unwrap().is_learning);
+    }
+
+    #[test]
+    fn manual_hotkey_accepts_a_fresh_key_after_its_modifier_was_held() {
+        let mut input = auto_input_with_patterns("");
+        input
+            .apply_hotkey(HotkeyField::Switch, "Ctrl+KEY_F9".parse().unwrap())
+            .unwrap();
+        press(&mut input, KeyCode::KEY_A);
+        statistics_event(&mut input, KeyCode::KEY_A, 0);
+        let now = Instant::now();
+        event_at(&mut input, 0, KeyCode::KEY_LEFTCTRL, 1, now);
+        input.update_back_off(now + HOLD_TIMEOUT + TEST_STEP);
+        assert!(input.is_backing_off);
+        assert!(input.latest_word().is_none());
+        event_at(
+            &mut input,
+            0,
+            KeyCode::KEY_F9,
+            1,
+            now + HOLD_TIMEOUT + TEST_STEP,
+        );
+        assert_eq!(input.pending.original_key(), Some(KeyCode::KEY_F9));
+    }
+
+    #[test]
+    fn auto_switch_hotkey_matches_once_and_cancels_a_pending_dictionary_switch() {
+        let mut input = auto_input_with_patterns("");
+        let (tray, events) = TrayEvents::new();
+        input.tray_events = tray;
+        let key_event = |input: &mut Input, key, value| statistics_event(input, key, value);
+        for (key, value) in [
+            (KeyCode::KEY_LEFTCTRL, 1),
+            (KeyCode::KEY_LEFTALT, 1),
+            (KeyCode::KEY_PAUSE, 1),
+            (KeyCode::KEY_PAUSE, 0),
+            (KeyCode::KEY_LEFTCTRL, 0),
+        ] {
+            key_event(&mut input, key, value);
+        }
+        assert!(events.try_recv().is_err());
+        input.pending.update_auto(
+            0,
+            Some((layout("us"), AutoSwitchKind::Dictionary)),
+            Instant::now(),
+        );
+        for value in [1, 1, 2, 0] {
+            key_event(&mut input, KeyCode::KEY_PAUSE, value);
+        }
+        assert!(matches!(
+            events.try_recv(),
+            Ok(crate::tray::TrayEvent::ToggleAutoSwitch)
+        ));
+        assert!(events.try_recv().is_err());
+        assert!(input.pending.is_none());
+        assert!(input.settings.is_pattern_switch);
+    }
+
+    #[test]
+    fn modifier_only_hotkey_requires_an_uninterrupted_exact_gesture() {
+        let mut input = auto_input_with_patterns("");
+        input.hotkeys.auto_switch = "Alt+Shift".parse().unwrap();
+        let (tray, events) = TrayEvents::new();
+        input.tray_events = tray;
+        let ctrl = KeyCode::KEY_LEFTCTRL;
+        let alt = KeyCode::KEY_RIGHTALT;
+        let shift = KeyCode::KEY_RIGHTSHIFT;
+        for gesture in [
+            vec![
+                (ctrl, 1),
+                (alt, 1),
+                (ctrl, 0),
+                (shift, 1),
+                (alt, 0),
+                (shift, 0),
+            ],
+            vec![
+                (alt, 1),
+                (shift, 1),
+                (KeyCode::KEY_A, 1),
+                (KeyCode::KEY_A, 0),
+                (shift, 0),
+                (alt, 0),
+            ],
+        ] {
+            for (key, value) in gesture {
+                statistics_event(&mut input, key, value);
+            }
+            assert!(events.try_recv().is_err());
+        }
+        statistics_event(&mut input, alt, 1);
+        statistics_event(&mut input, shift, 1);
+        statistics_event(&mut input, alt, 0);
+        assert!(events.try_recv().is_err());
+        statistics_event(&mut input, shift, 0);
+        assert!(matches!(
+            events.try_recv(),
+            Ok(crate::tray::TrayEvent::ToggleAutoSwitch)
+        ));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
     fn toggles_cancel_only_the_pending_switch_of_the_disabled_kind() {
         let mut input = auto_input_with_patterns("'^c$'");
         input.auto_switch.dictionaries =
@@ -4084,7 +4593,7 @@ threshold = 7.0
         input.wait_for_keyboard_discovery(TEST_STEP * 3).unwrap();
         assert!(input.events.available().unwrap().is_none());
         assert_eq!(input.pending.source(), None);
-        assert!(!input.pending.is_original_key_held());
+        assert!(input.pending.original_key().is_none());
         assert!(
             input
                 .keyboard_input
@@ -4264,7 +4773,7 @@ threshold = 7.0
     fn uncaptured_correction_cancels_on_focus_navigation_and_long_hold() {
         for event in [
             InputEventMessage::FocusChanged,
-            InputEventMessage::PointerPressed,
+            InputEventMessage::PointerPressed(Instant::now()),
         ] {
             let (mut input, sender) = channel_input();
             let mut interceptor = interception::UncapturedInterceptor::enter(&mut input).unwrap();

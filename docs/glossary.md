@@ -2,11 +2,9 @@
 
 ## General
 
-### `teach` / shift switch
+### `teach`
 
-Ручная коррекция по `shift+<switсh-key>`:
-- Добавляет слово в learned-rules.toml
-- если слово уже есть, увеличивает его счетчик
+Ручная коррекция по `switch_key` с дополнительными модификаторами из `teach_modifiers`. По умолчанию это `Shift+Pause`. После успешной коррекции `teach` добавляет слово в `learned-rules.toml` или увеличивает его счётчик.
 
 ### `stroke`
 

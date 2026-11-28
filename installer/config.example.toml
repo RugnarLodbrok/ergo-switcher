@@ -1,8 +1,16 @@
 # True Switcher configuration
 # After editing ~/.config/true-switcher/config.toml, select Reload in the tray menu.
 
-# Linux key name for correcting the last word. Hold Shift to remember the correction.
+# Hotkey for correcting the last word. Use a Linux key name (KEY_PAUSE),
+# modifiers alone (Ctrl+Alt), or modifiers followed by a key (Ctrl+KEY_F9).
+# Supported modifiers: Ctrl, Alt, Shift, Meta.
 switch_key = "KEY_PAUSE"
+
+# Modifiers for switch_key to remember the correction (`teach` action).
+teach_modifiers = "Shift"
+
+# Hotkey for toggling dictionary-based corrections on/off.
+auto_switch_hotkey = "Alt+KEY_PAUSE"
 
 # off, error, warn, info, debug, trace. (!) Trace logs can include typed words.
 log_level = "info"

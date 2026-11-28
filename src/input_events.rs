@@ -5,6 +5,7 @@ use std::time::Instant;
 use evdev::InputEvent;
 
 use crate::config::{RuntimeSetting, RuntimeSettings};
+use crate::hotkeys::RecordingRequest;
 use crate::layout::Layout;
 use crate::lifecycle::ShutdownReason;
 
@@ -15,7 +16,7 @@ pub enum InputEventMessage {
     DevicesChanged(Instant),
     Shutdown(ShutdownReason),
     FocusChanged,
-    PointerPressed,
+    PointerPressed(Instant),
     MouseMoved(Instant),
     PointerEventsLost,
     LayoutsChanged {
@@ -23,6 +24,8 @@ pub enum InputEventMessage {
         active: Vec<Layout>,
     },
     ToggleSetting(RuntimeSetting, mpsc::Sender<RuntimeSettings>),
+    StartHotkeyRecording(RecordingRequest),
+    CancelHotkeyRecording(RecordingRequest),
     CorrectionFinished {
         result: io::Result<()>,
         layout: Option<Arc<Layout>>,

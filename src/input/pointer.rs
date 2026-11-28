@@ -123,19 +123,22 @@ fn start_reader(path: PathBuf, mut device: RawDevice, sender: InputEventSender) 
                                 tap.cancel();
                             } else if is_button_press(event) {
                                 tap.cancel();
-                                if !reader_sender.send(InputEventMessage::PointerPressed) {
+                                if !reader_sender
+                                    .send(InputEventMessage::PointerPressed(event.instant()))
+                                {
                                     return;
                                 }
-                            } else if is_touchpad
-                                && tap.process(event)
-                                && !reader_sender.send(InputEventMessage::PointerPressed)
-                            {
-                                return;
-                            } else if is_mouse_motion(event, is_touchpad)
-                                && !reader_sender
-                                    .send(InputEventMessage::MouseMoved(event.instant()))
-                            {
-                                return;
+                            } else {
+                                let message = if is_touchpad && tap.process(event) {
+                                    Some(InputEventMessage::PointerPressed(event.instant()))
+                                } else if is_mouse_motion(event, is_touchpad) {
+                                    Some(InputEventMessage::MouseMoved(event.instant()))
+                                } else {
+                                    None
+                                };
+                                if message.is_some_and(|message| !reader_sender.send(message)) {
+                                    return;
+                                }
                             }
                         }
                     }

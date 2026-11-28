@@ -91,12 +91,10 @@ impl<'a> Interceptor<'a> {
         self.input.release_modifiers()?;
         if !*is_switch_key_reset {
             let source = self.input.pending.source().unwrap();
-            if self
-                .input
-                .keyboard_input
-                .is_key_held(source, self.input.switch_key.0)
+            if let Some(key) = self.input.pending.original_key()
+                && self.input.keyboard_input.is_key_held(source, key.0)
             {
-                self.input.write_source(source, self.input.switch_key, 0)?;
+                self.input.write_source(source, key, 0)?;
             }
             *is_switch_key_reset = true;
             self.input.pending.release_original_key();
