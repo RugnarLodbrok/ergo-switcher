@@ -1,16 +1,7 @@
 # True Switcher configuration
 # After editing ~/.config/true-switcher/config.toml, select Reload in the tray menu.
 
-# Hotkey for correcting the last word. Use a Linux key name (KEY_PAUSE),
-# modifiers alone (Ctrl+Alt), or modifiers followed by a key (Ctrl+KEY_F9).
-# Supported modifiers: Ctrl, Alt, Shift, Meta.
-switch_key = "KEY_PAUSE"
-
-# Modifiers for switch_key to remember the correction (`teach` action).
-teach_modifiers = "Shift"
-
-# Hotkey for toggling dictionary-based corrections on/off.
-auto_switch_hotkey = "Alt+KEY_PAUSE"
+[general]
 
 # off, error, warn, info, debug, trace. (!) Trace logs can include typed words.
 log_level = "info"
@@ -19,7 +10,7 @@ log_level = "info"
 manual_switch_sound = false
 auto_switch_sound = true
 
-# Enable regex-based corrections after adding rules below, see section [[switch_rules]]
+# Enable regex-based corrections after adding rules under [[switch_rules]].
 pattern_switch = false
 
 # Enable dictionary-based corrections after configuring both dictionaries below.
@@ -29,9 +20,26 @@ auto_switch = false
 # Set to 0 to disable the pause.
 mouse_motion_pause_ms = 500
 
+[hotkeys]
+
+# Hotkey for correcting the last word manually
+switch_key = "KEY_PAUSE"
+
+# Modifiers for switch_key to remember the correction (`teach` action).
+teach_modifiers = "Shift"
+
+# Hotkey for toggling dictionary-based corrections on/off.
+auto_switch_hotkey = "Alt+KEY_PAUSE"
+
+[heuristics]
+# The defaults work for typical setups. Change these settings to tune dictionary-based recognition.
+
+# delta-score threshold to trigger auto-switch
+threshold = 15.0
+
 # Lower delta-score bound for marking a word ambiguous.
-# If omitted, use the negative threshold of the current layout.
-# ambiguity_score_floor = -1
+# If omitted, uses the negative of threshold.
+ambiguity_score_floor = -5
 
 # Skip dictionary entries whose word matches this entire regex.
 # An empty string keeps entries of any case. Use '.*\p{Lu}.*' to skip words containing uppercase letters.
@@ -43,28 +51,24 @@ dict_skip_pattern = ''
 # An empty string disables punctuation handling.
 punctuation = '[`~<>\p{P}]'
 
-# When scoring a word that has mid-word punctuation in given layout:
-# scoring is also tested for split parts individially
-# penalty is added to compensate fact that short tokens
-# tend to have higher score, and too often overweight score of full token
+# When scoring a word with internal punctuation, the penalty offsets the
+# higher scores that short split parts can have compared with the full token.
 split_score_penalty = 6
 
-
-[[switch_rules]]       # Optional regex rule set
-target = "us"          # XKB layout identifier configured in KDE
-patterns = ['^/[a-z]']
+# Optional regex rule set. Use an XKB layout identifier configured in KDE.
+# [[switch_rules]]
+# target = "us"
+# patterns = ['^/[a-z]']
 
 # To use dictionaries, put both files next to config.toml under dictionaries/,
-# uncomment both blocks, and set auto_switch = true or enable Auto-switch
-# for detailes check README.md
-# Paths are relative to config.toml. A higher threshold makes switching less likely.
+# uncomment both blocks, and set auto_switch = true under [general] or enable
+# Auto-switch in the tray. See README.md for details.
+# Paths are relative to config.toml.
 #
 # [[dict]]
 # target = "us"
 # file = "dictionaries/en_full.txt"
-# threshold = 15.0
 #
 # [[dict]]
 # target = "ru"
 # file = "dictionaries/ru_full.txt"
-# threshold = 15.0

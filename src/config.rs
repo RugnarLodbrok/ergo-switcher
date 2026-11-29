@@ -11,7 +11,11 @@ use crate::hotkeys::{Hotkey, HotkeyField, Hotkeys, Modifiers};
 
 const CONFIG_DIRECTORY: &str = ".config/true-switcher";
 const CONFIG_FILE: &str = "config.toml";
+const GENERAL_SECTION: &str = "general";
 const LOG_LEVEL_KEY: &str = "log_level";
+const HOTKEYS_SECTION: &str = "hotkeys";
+const HEURISTICS_SECTION: &str = "heuristics";
+const THRESHOLD_KEY: &str = "threshold";
 const DEFAULT_DICTIONARY_THRESHOLD: f64 = 15.0;
 const DEFAULT_SPLIT_SCORE_PENALTY: f64 = 6.0;
 pub(crate) const DEFAULT_MOUSE_MOTION_PAUSE_MS: u64 = 500;
@@ -27,38 +31,65 @@ pub(crate) const LOG_LEVELS: [(&str, log::LevelFilter); 6] = [
 
 #[derive(Deserialize)]
 pub struct Configuration {
-    #[serde(
-        default = "default_log_level",
-        deserialize_with = "deserialize_log_level"
-    )]
-    pub log_level: log::LevelFilter,
-    #[serde(flatten)]
+    #[serde(default)]
+    pub general: GeneralConfiguration,
     hotkeys: HotkeyConfiguration,
     #[serde(default)]
-    pub manual_switch_sound: bool,
-    #[serde(default)]
-    pub auto_switch: bool,
-    #[serde(default)]
-    pub pattern_switch: bool,
-    #[serde(default = "default_mouse_motion_pause_ms")]
-    pub mouse_motion_pause_ms: u64,
-    #[serde(default = "enabled")]
-    pub auto_switch_sound: bool,
+    pub heuristics: HeuristicsConfiguration,
     #[serde(default)]
     pub switch_rules: Vec<SwitchRule>,
     #[serde(default)]
-    pub dict_skip_pattern: String,
-    #[serde(default = "default_punctuation")]
-    pub punctuation: String,
-    #[serde(
-        default = "default_split_score_penalty",
-        deserialize_with = "deserialize_split_score_penalty"
-    )]
-    pub split_score_penalty: f64,
-    #[serde(default, deserialize_with = "deserialize_ambiguity_score_floor")]
-    pub ambiguity_score_floor: Option<f64>,
-    #[serde(default)]
     pub dict: Vec<DictionaryEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+pub struct GeneralConfiguration {
+    #[serde(deserialize_with = "deserialize_log_level")]
+    pub log_level: log::LevelFilter,
+    pub manual_switch_sound: bool,
+    pub auto_switch: bool,
+    pub pattern_switch: bool,
+    pub mouse_motion_pause_ms: u64,
+    pub auto_switch_sound: bool,
+}
+
+impl Default for GeneralConfiguration {
+    fn default() -> Self {
+        Self {
+            log_level: log::LevelFilter::Info,
+            manual_switch_sound: false,
+            auto_switch: false,
+            pattern_switch: false,
+            mouse_motion_pause_ms: DEFAULT_MOUSE_MOTION_PAUSE_MS,
+            auto_switch_sound: true,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+pub struct HeuristicsConfiguration {
+    #[serde(deserialize_with = "deserialize_threshold")]
+    pub threshold: f64,
+    pub dict_skip_pattern: String,
+    pub punctuation: String,
+    #[serde(deserialize_with = "deserialize_split_score_penalty")]
+    pub split_score_penalty: f64,
+    #[serde(deserialize_with = "deserialize_ambiguity_score_floor")]
+    pub ambiguity_score_floor: Option<f64>,
+}
+
+impl Default for HeuristicsConfiguration {
+    fn default() -> Self {
+        Self {
+            threshold: DEFAULT_DICTIONARY_THRESHOLD,
+            dict_skip_pattern: String::new(),
+            punctuation: DEFAULT_PUNCTUATION.to_owned(),
+            split_score_penalty: DEFAULT_SPLIT_SCORE_PENALTY,
+            ambiguity_score_floor: None,
+        }
+    }
 }
 
 impl Configuration {
@@ -148,10 +179,10 @@ impl RuntimeSetting {
 impl From<&Configuration> for RuntimeSettings {
     fn from(config: &Configuration) -> Self {
         Self {
-            is_auto_switch: config.auto_switch,
-            is_pattern_switch: config.pattern_switch,
-            is_manual_switch_sound: config.manual_switch_sound,
-            is_auto_switch_sound: config.auto_switch_sound,
+            is_auto_switch: config.general.auto_switch,
+            is_pattern_switch: config.general.pattern_switch,
+            is_manual_switch_sound: config.general.manual_switch_sound,
+            is_auto_switch_sound: config.general.auto_switch_sound,
         }
     }
 }
@@ -172,6 +203,15 @@ pub struct DictionaryEntry {
 
 impl DictionaryEntry {
     pub(crate) fn settings(&self) -> io::Result<DictionarySettings> {
+        if self.fields.contains_key(THRESHOLD_KEY) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "dict {:?}: move threshold to heuristics.threshold",
+                    self.target
+                ),
+            ));
+        }
         toml::Value::Table(self.fields.clone())
             .try_into()
             .map_err(|error| {
@@ -187,27 +227,16 @@ impl DictionaryEntry {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DictionarySettings {
     pub file: PathBuf,
-    pub threshold: f64,
 }
 
-fn enabled() -> bool {
-    true
-}
-
-fn default_log_level() -> log::LevelFilter {
-    log::LevelFilter::Info
-}
-
-fn default_punctuation() -> String {
-    DEFAULT_PUNCTUATION.to_owned()
-}
-
-fn default_mouse_motion_pause_ms() -> u64 {
-    DEFAULT_MOUSE_MOTION_PAUSE_MS
-}
-
-fn default_split_score_penalty() -> f64 {
-    DEFAULT_SPLIT_SCORE_PENALTY
+fn deserialize_threshold<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    const INVALID_THRESHOLD: &str = "heuristics.threshold must be a finite positive number";
+    let value = f64::deserialize(deserializer).map_err(|_| de::Error::custom(INVALID_THRESHOLD))?;
+    if value.is_finite() && value > 0.0 {
+        Ok(value)
+    } else {
+        Err(de::Error::custom(INVALID_THRESHOLD))
+    }
 }
 
 fn deserialize_split_score_penalty<'de, D: Deserializer<'de>>(
@@ -305,35 +334,40 @@ impl ConfigurationFile {
         mut settings: RuntimeSettings,
     ) -> io::Result<()> {
         self.update(|document| {
-            set_value(
-                document.as_table_mut(),
+            set_section_value(
+                document,
+                GENERAL_SECTION,
                 setting.key(),
                 (*settings.value_mut(setting)).into(),
-            );
-            Ok(())
+            )
         })
     }
 
     pub(crate) fn save_log_level(&self, level: log::LevelFilter) -> io::Result<()> {
         self.update(|document| {
-            set_value(
-                document.as_table_mut(),
+            set_section_value(
+                document,
+                GENERAL_SECTION,
                 LOG_LEVEL_KEY,
                 level.as_str().to_ascii_lowercase().into(),
-            );
-            Ok(())
+            )
         })
     }
 
     pub(crate) fn save_hotkey(&self, field: HotkeyField, hotkey: Hotkey) -> io::Result<()> {
         self.update(|document| {
-            set_value(
-                document.as_table_mut(),
+            set_section_value(
+                document,
+                HOTKEYS_SECTION,
                 field.key(),
                 hotkey.config_value().into(),
-            );
-            toml::from_str::<HotkeyConfiguration>(&document.to_string())
-                .map_err(io::Error::other)?;
+            )?;
+            let mut values =
+                toml::from_str::<toml::Table>(&document.to_string()).map_err(io::Error::other)?;
+            let hotkeys = values
+                .remove(HOTKEYS_SECTION)
+                .ok_or_else(|| io::Error::other("Missing [hotkeys] section"))?;
+            HotkeyConfiguration::deserialize(hotkeys).map_err(io::Error::other)?;
             Ok(())
         })
     }
@@ -341,8 +375,9 @@ impl ConfigurationFile {
     pub(crate) fn dictionary_skip_pattern(&self) -> io::Result<String> {
         let snapshot = self.snapshot.lock().unwrap();
         let document = self.current_document(&snapshot)?;
-        Ok(from_contents(&document.to_string())
+        Ok(deserialize_configuration(&document.to_string(), &document)
             .map_err(io::Error::other)?
+            .heuristics
             .dict_skip_pattern)
     }
 
@@ -352,8 +387,9 @@ impl ConfigurationFile {
         skip_pattern: &str,
     ) -> io::Result<()> {
         self.update(|document| {
-            let current = from_contents(&document.to_string()).map_err(io::Error::other)?;
-            if current.dict_skip_pattern != skip_pattern {
+            let current = deserialize_configuration(&document.to_string(), document)
+                .map_err(io::Error::other)?;
+            if current.heuristics.dict_skip_pattern != skip_pattern {
                 return Err(io::Error::other(
                     "dict_skip_pattern changed during dictionary download",
                 ));
@@ -367,12 +403,12 @@ impl ConfigurationFile {
                     .ok_or_else(|| io::Error::other("Dictionary path is not UTF-8"))?;
                 update_dictionary(records, target, path)?;
             }
-            set_value(
-                document.as_table_mut(),
+            set_section_value(
+                document,
+                GENERAL_SECTION,
                 RuntimeSetting::AutoSwitch.key(),
                 false.into(),
-            );
-            Ok(())
+            )
         })
     }
 
@@ -390,6 +426,7 @@ impl ConfigurationFile {
     ) -> io::Result<()> {
         let mut snapshot = self.snapshot.lock().unwrap();
         let mut document = self.current_document(&snapshot)?;
+        validate_config_paths(&document).map_err(io::Error::other)?;
         edit(&mut document)?;
         fs::create_dir_all(self.directory())?;
         let mut temporary = tempfile::NamedTempFile::new_in(self.directory())?;
@@ -398,6 +435,20 @@ impl ConfigurationFile {
         *snapshot = document;
         Ok(())
     }
+}
+
+fn set_section_value(
+    document: &mut DocumentMut,
+    section: &str,
+    key: &str,
+    value: Value,
+) -> io::Result<()> {
+    let table = document.entry(section).or_insert(Item::Table(Table::new()));
+    let table = table
+        .as_table_like_mut()
+        .ok_or_else(|| io::Error::other(format!("Expected a table for [{section}]")))?;
+    set_value(table, key, value);
+    Ok(())
 }
 
 fn set_value(table: &mut dyn TableLike, key: &str, mut value: Value) {
@@ -443,7 +494,6 @@ fn update_dictionary(records: &mut Item, target: &str, path: &str) -> io::Result
 fn set_new_dictionary(table: &mut dyn TableLike, target: &str, path: &str) {
     set_value(table, "target", target.into());
     set_value(table, "file", path.into());
-    set_value(table, "threshold", DEFAULT_DICTIONARY_THRESHOLD.into());
 }
 
 pub fn load() -> Result<(Configuration, ConfigurationFile), String> {
@@ -455,12 +505,9 @@ pub fn load() -> Result<(Configuration, ConfigurationFile), String> {
 pub(crate) fn load_from(path: &Path) -> Result<(Configuration, ConfigurationFile), String> {
     let contents = fs::read_to_string(path)
         .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
-    let config =
-        from_contents(&contents).map_err(|error| format!("{}: {error}", path.display()))?;
-    crate::punctuation::Punctuation::new(&config.punctuation)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    let document = contents
-        .parse()
+    let (config, document) =
+        parse_configuration(&contents).map_err(|error| format!("{}: {error}", path.display()))?;
+    crate::punctuation::Punctuation::new(&config.heuristics.punctuation)
         .map_err(|error| format!("{}: {error}", path.display()))?;
     Ok((
         config,
@@ -471,8 +518,68 @@ pub(crate) fn load_from(path: &Path) -> Result<(Configuration, ConfigurationFile
     ))
 }
 
+#[cfg(test)]
 pub(crate) fn from_contents(contents: &str) -> Result<Configuration, String> {
+    parse_configuration(contents).map(|(config, _)| config)
+}
+
+fn parse_configuration(contents: &str) -> Result<(Configuration, DocumentMut), String> {
+    let document = contents
+        .parse::<DocumentMut>()
+        .map_err(|error| format!("Invalid configuration: {error}"))?;
+    let config = deserialize_configuration(contents, &document)?;
+    Ok((config, document))
+}
+
+fn deserialize_configuration(
+    contents: &str,
+    document: &DocumentMut,
+) -> Result<Configuration, String> {
+    validate_config_paths(document)?;
     toml::from_str(contents).map_err(|error| format!("Invalid configuration: {error}"))
+}
+
+fn validate_config_paths(document: &DocumentMut) -> Result<(), String> {
+    let sections: [(&str, &[&str]); 3] = [
+        (
+            GENERAL_SECTION,
+            &[
+                LOG_LEVEL_KEY,
+                "manual_switch_sound",
+                "auto_switch",
+                "pattern_switch",
+                "mouse_motion_pause_ms",
+                "auto_switch_sound",
+            ],
+        ),
+        (
+            HOTKEYS_SECTION,
+            &[
+                HotkeyField::Switch.key(),
+                HotkeyField::Teach.key(),
+                HotkeyField::AutoSwitch.key(),
+            ],
+        ),
+        (
+            HEURISTICS_SECTION,
+            &[
+                "dict_skip_pattern",
+                "punctuation",
+                "split_score_penalty",
+                "ambiguity_score_floor",
+            ],
+        ),
+    ];
+    for (section, keys) in sections {
+        for key in keys {
+            if document.contains_key(key) {
+                return Err(format!(
+                    "Invalid configuration: move root key `{key}` to `{section}.{key}`"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn config_path() -> Option<PathBuf> {
@@ -485,24 +592,101 @@ mod tests {
     use evdev::KeyCode;
 
     #[test]
+    fn installer_template_matches_config_defaults() {
+        let config = from_contents(include_str!("../installer/config.example.toml")).unwrap();
+        let general = GeneralConfiguration::default();
+        let heuristics = HeuristicsConfiguration::default();
+
+        assert_eq!(config.hotkeys(), Hotkeys::default());
+        assert_eq!(config.heuristics.threshold, heuristics.threshold);
+        assert_eq!(config.general.log_level, general.log_level);
+        assert_eq!(
+            config.general.manual_switch_sound,
+            general.manual_switch_sound
+        );
+        assert_eq!(config.general.auto_switch_sound, general.auto_switch_sound);
+        assert_eq!(config.general.auto_switch, general.auto_switch);
+        assert_eq!(config.general.pattern_switch, general.pattern_switch);
+        assert_eq!(
+            config.general.mouse_motion_pause_ms,
+            general.mouse_motion_pause_ms
+        );
+        assert_eq!(
+            config.heuristics.dict_skip_pattern,
+            heuristics.dict_skip_pattern
+        );
+        assert_eq!(config.heuristics.punctuation, heuristics.punctuation);
+        assert_eq!(
+            config.heuristics.split_score_penalty,
+            heuristics.split_score_penalty
+        );
+        assert_eq!(
+            config.heuristics.ambiguity_score_floor,
+            heuristics.ambiguity_score_floor
+        );
+        assert!(config.dict.is_empty());
+        assert!(config.switch_rules.is_empty());
+    }
+
+    #[test]
+    fn reads_and_validates_the_shared_threshold() {
+        const BASE: &str = "hotkeys.switch_key = 'KEY_PAUSE'";
+        let config = from_contents(BASE).unwrap();
+        assert_eq!(config.heuristics.threshold, DEFAULT_DICTIONARY_THRESHOLD);
+
+        for (value, expected) in [("4", 4.0), ("7.5", 7.5)] {
+            let config =
+                from_contents(&format!("{BASE}\n[heuristics]\nthreshold = {value}")).unwrap();
+            assert_eq!(config.heuristics.threshold, expected);
+        }
+
+        for value in ["0", "-0.01", "nan", "inf", "-inf", "'high'"] {
+            let contents = format!("{BASE}\n[heuristics]\nthreshold = {value}");
+            let error = from_contents(&contents).err().expect(value);
+            assert!(error.contains("heuristics.threshold"), "{error}");
+        }
+    }
+
+    #[test]
     fn loads_default_and_custom_hotkeys() {
-        let legacy = from_contents("switch_key = 'KEY_PAUSE'").unwrap();
-        assert_eq!(legacy.hotkeys(), Hotkeys::default());
+        let minimal = from_contents("hotkeys.switch_key = 'KEY_PAUSE'").unwrap();
+        assert_eq!(minimal.hotkeys(), Hotkeys::default());
         let custom = from_contents(
-            "switch_key = 'Ctrl+KEY_ESC'\nteach_modifiers = 'Alt+Shift'\nauto_switch_hotkey = 'Meta+Ctrl'",
+            "hotkeys.switch_key = 'Ctrl+KEY_ESC'\nhotkeys.teach_modifiers = 'Alt+Shift'\nhotkeys.auto_switch_hotkey = 'Meta+Ctrl'",
         )
         .unwrap()
         .hotkeys();
         assert_eq!(custom.switch.to_string(), "Ctrl+Esc");
         assert_eq!(custom.teach().to_string(), "Ctrl+Alt+Shift+Esc");
         assert_eq!(custom.auto_switch.to_string(), "Ctrl+Meta");
-        let plain = from_contents("switch_key = 'KEY_ESC'").unwrap();
+        let plain = from_contents("hotkeys.switch_key = 'KEY_ESC'").unwrap();
         assert_eq!(plain.hotkeys().switch.key, Some(KeyCode::KEY_ESC));
     }
 
     #[test]
+    fn rejects_root_keys_with_their_new_paths() {
+        let error = from_contents("switch_key = 'KEY_PAUSE'").err().unwrap();
+        assert!(error.contains("root key `switch_key`"));
+        assert!(error.contains("`hotkeys.switch_key`"));
+
+        for (key, path, value) in [
+            ("auto_switch", "general.auto_switch", "true"),
+            ("switch_key", "hotkeys.switch_key", "'KEY_PAUSE'"),
+            ("punctuation", "heuristics.punctuation", "'!'"),
+        ] {
+            let contents = format!(
+                "{key} = {value}\n[general]\nauto_switch = false\n\
+                 [hotkeys]\nswitch_key = 'KEY_F9'\n[heuristics]\npunctuation = '?'\n"
+            );
+            let error = from_contents(&contents).err().unwrap();
+            assert!(error.contains(&format!("root key `{key}`")), "{error}");
+            assert!(error.contains(&format!("`{path}`")), "{error}");
+        }
+    }
+
+    #[test]
     fn rejects_invalid_and_conflicting_hotkeys() {
-        let base = "switch_key = 'Ctrl+KEY_F9'";
+        let base = "hotkeys.switch_key = 'Ctrl+KEY_F9'";
         for (field, value) in [
             ("teach_modifiers", "KEY_F9"),
             ("teach_modifiers", "Ctrl"),
@@ -512,7 +696,7 @@ mod tests {
             ("auto_switch_hotkey", "KEY_F9+KEY_F10"),
             ("auto_switch_hotkey", "Alt+Alt"),
         ] {
-            let error = from_contents(&format!("{base}\n{field} = '{value}'"))
+            let error = from_contents(&format!("{base}\nhotkeys.{field} = '{value}'"))
                 .err()
                 .expect("expected configuration error");
             assert!(error.contains(field), "{error}");
@@ -523,15 +707,18 @@ mod tests {
     fn saves_only_the_selected_hotkey_and_updates_snapshot() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(CONFIG_FILE);
-        let contents = "switch_key = 'KEY_PAUSE'\nauto_switch_hotkey  =  'Alt+KEY_PAUSE' # Keep\n";
+        let contents = "hotkeys.switch_key = 'KEY_PAUSE'\nhotkeys.auto_switch_hotkey  =  'Alt+KEY_PAUSE' # Keep\n";
         fs::write(&path, contents).unwrap();
         let (_, file) = load_from(&path).unwrap();
-        fs::write(&path, format!("{contents}pattern_switch = true\n")).unwrap();
+        fs::write(&path, format!("{contents}general.pattern_switch = true\n")).unwrap();
         file.save_hotkey(HotkeyField::AutoSwitch, "Ctrl+KEY_ESC".parse().unwrap())
             .unwrap();
-        let expected = "switch_key = 'KEY_PAUSE'\nauto_switch_hotkey  =  \"Ctrl+KEY_ESC\" # Keep\npattern_switch = true\n";
+        let expected = "hotkeys.switch_key = 'KEY_PAUSE'\nhotkeys.auto_switch_hotkey  =  \"Ctrl+KEY_ESC\" # Keep\ngeneral.pattern_switch = true\n";
         assert_eq!(fs::read_to_string(&path).unwrap(), expected);
         assert_eq!(file.snapshot.lock().unwrap().to_string(), expected);
+        let (config, _) = load_from(&path).unwrap();
+        assert_eq!(config.hotkeys().auto_switch.to_string(), "Ctrl+Esc");
+        assert!(config.general.pattern_switch);
     }
 
     #[test]
@@ -541,7 +728,7 @@ mod tests {
         for pattern in ["[", "[!?]+", ";;|жж", ";?", "^;", ";|"] {
             fs::write(
                 &path,
-                format!("switch_key = 'KEY_PAUSE'\npunctuation = '{pattern}'"),
+                format!("hotkeys.switch_key = 'KEY_PAUSE'\nheuristics.punctuation = '{pattern}'"),
             )
             .unwrap();
             let error = load_from(&path).err().expect(pattern);
@@ -551,19 +738,23 @@ mod tests {
 
     #[test]
     fn reads_and_validates_split_score_penalty() {
-        const BASE: &str = "switch_key = 'KEY_PAUSE'";
-        for contents in [BASE, include_str!("../installer/config.example.toml")] {
-            assert_eq!(from_contents(contents).unwrap().split_score_penalty, 6.0);
-        }
+        const BASE: &str = "hotkeys.switch_key = 'KEY_PAUSE'";
+        assert_eq!(
+            from_contents(BASE).unwrap().heuristics.split_score_penalty,
+            6.0
+        );
         for (value, expected) in [("0", 0.0), ("2.5", 2.5)] {
-            let contents = format!("{BASE}\nsplit_score_penalty = {value}");
+            let contents = format!("{BASE}\nheuristics.split_score_penalty = {value}");
             assert_eq!(
-                from_contents(&contents).unwrap().split_score_penalty,
+                from_contents(&contents)
+                    .unwrap()
+                    .heuristics
+                    .split_score_penalty,
                 expected
             );
         }
         for value in ["-1", "inf", "-inf", "nan"] {
-            let contents = format!("{BASE}\nsplit_score_penalty = {value}");
+            let contents = format!("{BASE}\nheuristics.split_score_penalty = {value}");
             let error = from_contents(&contents).err().expect(value);
             assert!(error.contains("split_score_penalty"), "{error}");
         }
@@ -571,19 +762,26 @@ mod tests {
 
     #[test]
     fn reads_and_validates_ambiguity_score_floor() {
-        const BASE: &str = "switch_key = 'KEY_PAUSE'";
-        for contents in [BASE, include_str!("../installer/config.example.toml")] {
-            assert_eq!(from_contents(contents).unwrap().ambiguity_score_floor, None);
-        }
+        const BASE: &str = "hotkeys.switch_key = 'KEY_PAUSE'";
+        assert_eq!(
+            from_contents(BASE)
+                .unwrap()
+                .heuristics
+                .ambiguity_score_floor,
+            None
+        );
         for (value, expected) in [("-12.5", -12.5), ("0", 0.0)] {
-            let contents = format!("{BASE}\nambiguity_score_floor = {value}");
+            let contents = format!("{BASE}\nheuristics.ambiguity_score_floor = {value}");
             assert_eq!(
-                from_contents(&contents).unwrap().ambiguity_score_floor,
+                from_contents(&contents)
+                    .unwrap()
+                    .heuristics
+                    .ambiguity_score_floor,
                 Some(expected)
             );
         }
         for value in ["'low'", "true", "1", "inf", "-inf", "nan"] {
-            let contents = format!("{BASE}\nambiguity_score_floor = {value}");
+            let contents = format!("{BASE}\nheuristics.ambiguity_score_floor = {value}");
             let error = from_contents(&contents).err().expect(value);
             assert!(
                 error.to_string().contains("ambiguity_score_floor"),
@@ -596,10 +794,10 @@ mod tests {
     fn saves_only_the_selected_field_and_restores_the_last_successful_snapshot() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(CONFIG_FILE);
-        let original = "switch_key = 'KEY_PAUSE'\nauto_switch = true\n";
+        let original = "hotkeys.switch_key = 'KEY_PAUSE'\ngeneral.auto_switch = true\n";
         fs::write(&path, original).unwrap();
         let (_, file) = load_from(&path).unwrap();
-        let edited = format!("{original}'manual_switch_sound'  =  false   # Inline\n");
+        let edited = format!("{original}general.'manual_switch_sound'  =  false   # Inline\n");
         fs::write(&path, &edited).unwrap();
 
         let mut settings = RuntimeSettings::default();
@@ -617,8 +815,12 @@ mod tests {
         file.save_log_level(log::LevelFilter::Trace).unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            format!("{saved}log_level = \"trace\"\n")
+            format!("{saved}general.log_level = \"trace\"\n")
         );
+        let (config, _) = load_from(&path).unwrap();
+        assert!(config.general.auto_switch);
+        assert!(config.general.manual_switch_sound);
+        assert_eq!(config.general.log_level, log::LevelFilter::Trace);
     }
 
     #[test]
@@ -627,33 +829,62 @@ mod tests {
         let path = directory.path().join(CONFIG_FILE);
         fs::write(
             &path,
-            "switch_key = 'KEY_PAUSE'\nlog_level  =  'info'   # Logging\n",
+            "[hotkeys]\nswitch_key = 'KEY_PAUSE'\n\n[general]\nlog_level  =  'info'   # Logging\n",
         )
         .unwrap();
         let (_, file) = load_from(&path).unwrap();
         file.save_log_level(log::LevelFilter::Trace).unwrap();
         let saved = fs::read_to_string(&path).unwrap();
-        assert!(saved.contains("log_level  =  \"trace\"   # Logging\n"));
+        assert!(saved.contains("[general]\nlog_level  =  \"trace\"   # Logging\n"));
         assert_eq!(
-            load_from(&path).unwrap().0.log_level,
+            load_from(&path).unwrap().0.general.log_level,
             log::LevelFilter::Trace
         );
+    }
+
+    #[test]
+    fn saves_a_setting_when_the_general_section_is_omitted() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(CONFIG_FILE);
+        let original = "[hotkeys]\nswitch_key = 'KEY_PAUSE' # Keep\n";
+        fs::write(&path, original).unwrap();
+        let (_, file) = load_from(&path).unwrap();
+
+        file.save_log_level(log::LevelFilter::Debug).unwrap();
+
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.starts_with(original));
+        assert!(saved.contains("[general]\nlog_level = \"debug\"\n"));
+        assert_eq!(
+            load_from(&path).unwrap().0.general.log_level,
+            log::LevelFilter::Debug
+        );
+    }
+
+    #[test]
+    fn rejects_saving_a_hotkey_that_conflicts_with_a_manual_edit() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(CONFIG_FILE);
+        fs::write(&path, "[hotkeys]\nswitch_key = 'KEY_PAUSE'\n").unwrap();
+        let (_, file) = load_from(&path).unwrap();
+        let edited = "[hotkeys]\nswitch_key = 'KEY_F9'\n";
+        fs::write(&path, edited).unwrap();
+
+        assert!(
+            file.save_hotkey(HotkeyField::AutoSwitch, "KEY_F9".parse().unwrap())
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
     }
 
     #[test]
     fn connects_dictionaries_in_existing_inline_arrays() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(CONFIG_FILE);
-        for (array, threshold) in [
-            ("[]", "15.0"),
-            (
-                "[{ target = 'us', file = 'old.txt', threshold = 5.0 }]",
-                "5.0",
-            ),
-        ] {
+        for array in ["[]", "[{ target = 'us', file = 'old.txt' }]"] {
             fs::write(
                 &path,
-                format!("switch_key = 'KEY_PAUSE'\ndict = {array} # Keep\n"),
+                format!("hotkeys.switch_key = 'KEY_PAUSE'\ndict = {array} # Keep\nheuristics.threshold = 5.0\n"),
             )
             .unwrap();
             let (_, file) = load_from(&path).unwrap();
@@ -668,39 +899,42 @@ mod tests {
             let saved = fs::read_to_string(&path).unwrap();
             assert!(saved.contains("dict = ["));
             assert!(saved.contains("] # Keep"));
-            assert!(saved.contains(&format!("threshold = {threshold}")));
             assert!(saved.contains("dicts/en.txt"));
             assert!(saved.contains("dicts/ru.txt"));
-            assert_eq!(load_from(&path).unwrap().0.dict.len(), 2);
+            let (config, _) = load_from(&path).unwrap();
+            assert_eq!(config.heuristics.threshold, 5.0);
+            assert_eq!(config.dict.len(), 2);
+            assert!(config.dict.iter().all(|entry| entry.settings().is_ok()));
         }
     }
 
     #[test]
     fn validates_switch_key_and_sound() {
-        let config = from_contents("switch_key = 'KEY_F12'").unwrap();
+        let config = from_contents("hotkeys.switch_key = 'KEY_F12'").unwrap();
         assert_eq!(config.hotkeys().switch, Hotkey::plain(KeyCode::KEY_F12));
-        assert!(!config.manual_switch_sound);
-        assert!(!config.auto_switch);
-        assert!(!config.pattern_switch);
-        assert!(config.auto_switch_sound);
+        assert!(!config.general.manual_switch_sound);
+        assert!(!config.general.auto_switch);
+        assert!(!config.general.pattern_switch);
+        assert!(config.general.auto_switch_sound);
         assert!(config.switch_rules.is_empty());
         assert!(
-            from_contents("switch_key = 'KEY_F12'\nmanual_switch_sound = true")
+            from_contents("hotkeys.switch_key = 'KEY_F12'\ngeneral.manual_switch_sound = true")
                 .unwrap()
+                .general
                 .manual_switch_sound
         );
         for text in [
             "",
-            "switch_key = 'invalid'",
-            "switch_key = 'KEY_RESERVED'",
-            "switch_key = KEY_F12",
-            "switch_key = 'KEY_F12'\nswitch_key = 'KEY_PAUSE'",
-            "switch_key = 'KEY_F12'\nmanual_switch_sound = 'true'",
-            "switch_key = 'KEY_F12'\nauto_switch = 'true'",
-            "switch_key = 'KEY_F12'\npattern_switch = 'true'",
-            "switch_key = 'KEY_F12'\nswitch_rules = [1]",
-            "switch_key = 'KEY_F12'\n[[switch_rules]]\ntarget = ['us']\npatterns = []",
-            "switch_key = 'KEY_F12'\n[[switch_rules]]\ntarget = 'ru'\npatterns = []\nvariant = 'phonetic'",
+            "hotkeys.switch_key = 'invalid'",
+            "hotkeys.switch_key = 'KEY_RESERVED'",
+            "hotkeys.switch_key = KEY_F12",
+            "hotkeys.switch_key = 'KEY_F12'\nhotkeys.switch_key = 'KEY_PAUSE'",
+            "hotkeys.switch_key = 'KEY_F12'\ngeneral.manual_switch_sound = 'true'",
+            "hotkeys.switch_key = 'KEY_F12'\ngeneral.auto_switch = 'true'",
+            "hotkeys.switch_key = 'KEY_F12'\ngeneral.pattern_switch = 'true'",
+            "hotkeys.switch_key = 'KEY_F12'\nswitch_rules = [1]",
+            "hotkeys.switch_key = 'KEY_F12'\n[[switch_rules]]\ntarget = ['us']\npatterns = []",
+            "hotkeys.switch_key = 'KEY_F12'\n[[switch_rules]]\ntarget = 'ru'\npatterns = []\nvariant = 'phonetic'",
         ] {
             assert!(from_contents(text).is_err(), "{text}");
         }
@@ -710,38 +944,56 @@ mod tests {
     fn reads_mouse_motion_pause() {
         for (setting, expected) in [
             ("", 500),
-            ("mouse_motion_pause_ms = 0", 0),
-            ("mouse_motion_pause_ms = 1200", 1200),
+            ("general.mouse_motion_pause_ms = 0", 0),
+            ("general.mouse_motion_pause_ms = 1200", 1200),
         ] {
-            let contents = format!("switch_key = 'KEY_F12'\n{setting}");
+            let contents = format!("hotkeys.switch_key = 'KEY_F12'\n{setting}");
             assert_eq!(
-                from_contents(&contents).unwrap().mouse_motion_pause_ms,
+                from_contents(&contents)
+                    .unwrap()
+                    .general
+                    .mouse_motion_pause_ms,
                 expected
             );
         }
-        assert!(from_contents("switch_key = 'KEY_F12'\nmouse_motion_pause_ms = -1").is_err());
+        assert!(
+            from_contents("hotkeys.switch_key = 'KEY_F12'\ngeneral.mouse_motion_pause_ms = -1")
+                .is_err()
+        );
     }
 
     #[test]
     fn reads_dictionary_skip_pattern() {
         for (setting, expected) in [
             ("", ""),
-            ("dict_skip_pattern = ''", ""),
-            (r"dict_skip_pattern = '.*\p{Lu}.*'", r".*\p{Lu}.*"),
+            ("heuristics.dict_skip_pattern = ''", ""),
+            (
+                r"heuristics.dict_skip_pattern = '.*\p{Lu}.*'",
+                r".*\p{Lu}.*",
+            ),
         ] {
-            let contents = format!("switch_key = 'KEY_F12'\n{setting}");
+            let contents = format!("hotkeys.switch_key = 'KEY_F12'\n{setting}");
             assert_eq!(
-                from_contents(&contents).unwrap().dict_skip_pattern,
+                from_contents(&contents)
+                    .unwrap()
+                    .heuristics
+                    .dict_skip_pattern,
                 expected
             );
         }
-        assert!(from_contents("switch_key = 'KEY_F12'\ndict_skip_pattern = true").is_err());
+        assert!(
+            from_contents("hotkeys.switch_key = 'KEY_F12'\nheuristics.dict_skip_pattern = true")
+                .is_err()
+        );
     }
 
     #[test]
     fn validates_log_level() {
         assert_eq!(
-            from_contents("switch_key = 'KEY_F12'").unwrap().log_level,
+            from_contents("hotkeys.switch_key = 'KEY_F12'")
+                .unwrap()
+                .general
+                .log_level,
             log::LevelFilter::Info
         );
         for (name, expected) in [
@@ -752,11 +1004,14 @@ mod tests {
             ("debug", log::LevelFilter::Debug),
             ("trace", log::LevelFilter::Trace),
         ] {
-            let contents = format!("switch_key = 'KEY_F12'\nlog_level = '{name}'");
-            assert_eq!(from_contents(&contents).unwrap().log_level, expected);
+            let contents = format!("hotkeys.switch_key = 'KEY_F12'\ngeneral.log_level = '{name}'");
+            assert_eq!(
+                from_contents(&contents).unwrap().general.log_level,
+                expected
+            );
         }
         for value in ["'invalid'", "'INFO'", "true", "1"] {
-            let contents = format!("switch_key = 'KEY_F12'\nlog_level = {value}");
+            let contents = format!("hotkeys.switch_key = 'KEY_F12'\ngeneral.log_level = {value}");
             assert!(from_contents(&contents).is_err(), "{contents}");
         }
     }

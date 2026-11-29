@@ -4,15 +4,15 @@ use super::*;
 use crate::config;
 
 const DICTIONARY_CONFIG: &str = "\
+heuristics.threshold = 2.5
+
 [[dict]]
 target = 'us'
 file = 'us.txt'
-threshold = 1.5
 
 [[dict]]
 target = 'ru'
 file = 'ru.txt'
-threshold = 2.5
 ";
 
 const KDE_CONFIG: &str = "[Layout]\nLayoutList=us,ru\nModel=pc105\n";
@@ -29,7 +29,9 @@ impl Fixture {
         let config_path = dir.path().join("config.toml");
         fs::write(
             &config_path,
-            format!("switch_key = 'KEY_PAUSE'\nauto_switch = false\n{dictionaries}"),
+            format!(
+                "hotkeys.switch_key = 'KEY_PAUSE'\ngeneral.auto_switch = false\n{dictionaries}"
+            ),
         )
         .unwrap();
         fs::write(dir.path().join("us.txt"), "bkbfoo 1\n").unwrap();
@@ -89,9 +91,7 @@ fn reports_missing_dictionary_pair_and_kde_configuration() {
 
 #[test]
 fn score_ignores_dictionaries_for_inactive_layouts() {
-    let config = format!(
-        "{DICTIONARY_CONFIG}\n[[dict]]\ntarget = 'de'\nfile = 'missing'\nthreshold = 1.0\n"
-    );
+    let config = format!("{DICTIONARY_CONFIG}\n[[dict]]\ntarget = 'de'\nfile = 'missing'\n");
     assert!(Fixture::new(&config).load(false).is_ok());
 }
 
@@ -210,12 +210,14 @@ fn traces_open_prefixes_and_scores_the_exact_word_on_the_first_space() {
 }
 
 #[test]
-fn uses_target_threshold_and_compares_unrounded_scores_at_each_prefix() {
+fn uses_shared_threshold_and_compares_unrounded_scores_at_each_prefix() {
     let fixture = Fixture::new(DICTIONARY_CONFIG);
     fs::write(fixture.dir.path().join("us.txt"), "bkbfoo 8\nz 8\n").unwrap();
     let session = fixture.load(false).unwrap();
-    let default_reverse = session.trace("ru us или", None).unwrap();
-    assert!(default_reverse.starts_with("ru → us | threshold: 1.50\n"));
+    for (request, direction) in [("us ru bkb", "us → ru"), ("ru us или", "ru → us")] {
+        let output = session.trace(request, None).unwrap();
+        assert!(output.starts_with(&format!("{direction} | threshold: 2.50\n")));
+    }
     for (threshold, expected) in [(1.0, "no"), (0.999, "yes")] {
         let output = session.trace("us ru bkb", Some(threshold)).unwrap();
         let rows = score_rows(&output);
@@ -304,11 +306,16 @@ fn displays_the_weakest_part_of_the_winning_split_with_its_penalty() {
     .unwrap();
 
     for (penalty, base, delta, above_threshold) in [
-        (fixture.config.split_score_penalty, "-13.00", "-3.00", "no"),
+        (
+            fixture.config.heuristics.split_score_penalty,
+            "-13.00",
+            "-3.00",
+            "no",
+        ),
         (0.0, "-7.00", "3.00", "yes"),
         (2.5, "-9.50", "0.50", "no"),
     ] {
-        fixture.config.split_score_penalty = penalty;
+        fixture.config.heuristics.split_score_penalty = penalty;
         let output = fixture
             .load(true)
             .unwrap()

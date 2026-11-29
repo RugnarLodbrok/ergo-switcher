@@ -5,7 +5,7 @@ use std::thread;
 use super::*;
 use crate::config::{RuntimeSetting, RuntimeSettings};
 
-const BASE_CONFIG: &str = "switch_key = 'KEY_PAUSE'\nauto_switch = true\n";
+const BASE_CONFIG: &str = "hotkeys.switch_key = 'KEY_PAUSE'\ngeneral.auto_switch = true\n";
 const RECORD: &str = "word 1\n";
 
 fn layouts() -> io::Result<Vec<Layout>> {
@@ -94,7 +94,7 @@ fn write_dictionary(directory: &Path, relative_path: &str, content: &str) {
 #[test]
 fn downloads_first_variants_and_merges_configuration_changes_while_in_flight() {
     let initial = format!(
-        "{BASE_CONFIG}\n[[dict]]\ntarget = 'us'\nfile = 'old.txt'\nthreshold = 3.0\n\n[[dict]]\ntarget = 'de'\nfile = 'untouched.txt'\nthreshold = 4.0\n"
+        "{BASE_CONFIG}\n[heuristics]\nthreshold = 3.0\n\n[[dict]]\ntarget = 'us'\nfile = 'old.txt'\n\n[[dict]]\ntarget = 'de'\nfile = 'untouched.txt'\n"
     );
     let (directory, config, path) = configured(&initial);
     let config = Arc::new(config);
@@ -124,10 +124,12 @@ fn downloads_first_variants_and_merges_configuration_changes_while_in_flight() {
     .unwrap();
     worker.join().unwrap();
     let contents = fs::read_to_string(&path).unwrap();
-    assert!(contents.contains("auto_switch = false"));
-    assert!(contents.contains("pattern_switch = true"));
-    assert!(contents.contains("threshold = 4.5"));
-    assert!(contents.contains("threshold = 15.0"));
+    let (loaded, _) = crate::config::load_from(&path).unwrap();
+    assert!(!loaded.general.auto_switch);
+    assert!(loaded.general.pattern_switch);
+    assert_eq!(loaded.heuristics.threshold, 4.5);
+    assert_eq!(loaded.dict.len(), 3);
+    assert!(loaded.dict.iter().all(|entry| entry.settings().is_ok()));
     assert!(contents.contains("file = 'untouched.txt'"));
     assert!(contents.contains("dicts/first/us/words.txt"));
     assert!(contents.contains("dicts/first/ru/words.txt"));
@@ -305,6 +307,31 @@ fn changed_layout_order_aborts_configuration_commit() {
             .contains("KDE layouts changed")
     );
     assert_eq!(fs::read_to_string(path).unwrap(), BASE_CONFIG);
+}
+
+#[test]
+fn changed_dictionary_filter_aborts_configuration_commit() {
+    let initial = format!("{BASE_CONFIG}\n[heuristics]\ndict_skip_pattern = 'old'\n");
+    let (directory, config, path) = configured(&initial);
+    for target in ["us", "ru"] {
+        write_dictionary(
+            directory.path(),
+            &format!("dicts/cached/{target}/words.txt"),
+            RECORD,
+        );
+    }
+    let edited = initial.replace("'old'", "'new'");
+    let source = source("cached", "https://example.test/{key}/words.txt".into());
+
+    let error = connect(&source, &config, &layouts, |progress| {
+        if matches!(progress, Progress::Checking("us")) {
+            fs::write(&path, &edited).unwrap();
+        }
+    })
+    .unwrap_err();
+
+    assert!(error.to_string().contains("dict_skip_pattern changed"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
 }
 
 #[test]

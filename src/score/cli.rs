@@ -78,7 +78,7 @@ fn command() -> Command {
                 .value_name("NUMBER")
                 .allow_negative_numbers(true)
                 .value_parser(parse_threshold)
-                .help("Override the target dictionary's threshold for this session. Must be finite and positive."),
+                .help("Override heuristics.threshold for both directions in this session. Must be finite and positive."),
         )
         .after_help(AFTER_HELP)
 }
@@ -245,5 +245,6 @@ mod tests {
         };
         assert_eq!(parse(&["-l", "-t", "2.5"]), expected);
         assert_eq!(parse(&["--learned-rules", "--threshold", "2.5"]), expected);
+        assert_eq!(parse(&["--learned-rules", "-t", "2.5"]), expected);
     }
 }

@@ -75,7 +75,7 @@ impl AutoSwitch {
         }
         Ok(Self {
             rules,
-            punctuation: crate::punctuation::Punctuation::new(&settings.punctuation)?,
+            punctuation: crate::punctuation::Punctuation::new(&settings.heuristics.punctuation)?,
             ..Self::default()
         })
     }
@@ -166,7 +166,7 @@ mod tests {
     use evdev::KeyCode;
 
     fn parse_config(text: &str) -> Result<Configuration, String> {
-        crate::config::from_contents(&format!("switch_key = 'KEY_PAUSE'\n{text}"))
+        crate::config::from_contents(&format!("hotkeys.switch_key = 'KEY_PAUSE'\n{text}"))
     }
 
     fn resolve(name: &str) -> io::Result<Arc<Layout>> {
@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn conversion_failure_continues_rules_without_using_partial_text() {
-        let settings = parse_config("pattern_switch = true\n[[switch_rules]]\ntarget = 'us'\npatterns = ['^a']\n[[switch_rules]]\ntarget = 'gb'\npatterns = ['^a']\n[[switch_rules]]\ntarget = 'ru'\npatterns = ['^ф']").unwrap();
+        let settings = parse_config("general.pattern_switch = true\n[[switch_rules]]\ntarget = 'us'\npatterns = ['^a']\n[[switch_rules]]\ntarget = 'gb'\npatterns = ['^a']\n[[switch_rules]]\ntarget = 'ru'\npatterns = ['^ф']").unwrap();
         let switch = AutoSwitch::compile(&settings, |name| {
             Ok(Arc::new(Layout::new(
                 name,
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn matches_converted_prefix_and_respects_rule_order_and_current_layout() {
-        let settings = parse_config("pattern_switch = true\n[[switch_rules]]\ntarget = 'us'\npatterns = ['^/[a-z]']\n[[switch_rules]]\ntarget = 'gb'\npatterns = ['n']").unwrap();
+        let settings = parse_config("general.pattern_switch = true\n[[switch_rules]]\ntarget = 'us'\npatterns = ['^/[a-z]']\n[[switch_rules]]\ntarget = 'gb'\npatterns = ['n']").unwrap();
         let switch = AutoSwitch::compile(&settings, resolve).unwrap();
         let ru = resolve("ru").unwrap();
         let prefix = word(&[KeyCode::KEY_SLASH, KeyCode::KEY_N]);
@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn matches_the_actual_number_of_trailing_spaces() {
         let settings = parse_config(
-            "pattern_switch = true\n[[switch_rules]]\ntarget = 'us'\npatterns = ['^foo $', '^foo  $']",
+            "general.pattern_switch = true\n[[switch_rules]]\ntarget = 'us'\npatterns = ['^foo $', '^foo  $']",
         )
         .unwrap();
         let rules = AutoSwitch::compile(&settings, resolve).unwrap();
@@ -286,7 +286,7 @@ mod tests {
     #[test]
     fn matches_current_layout_rules_with_the_same_trailing_space_as_forward_rules() {
         let settings = parse_config(
-            "pattern_switch = true\n[[switch_rules]]\ntarget = 'gb'\npatterns = ['^a$']\n\
+            "general.pattern_switch = true\n[[switch_rules]]\ntarget = 'gb'\npatterns = ['^a$']\n\
              [[switch_rules]]\ntarget = 'us'\npatterns = ['^z $']\n\
              [[switch_rules]]\ntarget = 'us'\npatterns = ['^a $']",
         )

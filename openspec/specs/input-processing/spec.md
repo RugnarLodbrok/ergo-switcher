@@ -49,7 +49,7 @@ True Switcher SHALL преобразовывать нажатия по сохр�
 
 ### Requirement: Уровень логирования
 
-True Switcher SHALL читать log_level из конфигурации с уровнем info по умолчанию.
+True Switcher SHALL читать `general.log_level` из конфигурации с уровнем `info` по умолчанию.
 
 #### Scenario: Уровень логирования
 

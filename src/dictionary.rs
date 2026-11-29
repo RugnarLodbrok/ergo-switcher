@@ -204,7 +204,6 @@ fn compile_full_match_pattern(pattern: &str, setting: &str) -> io::Result<Option
 struct Dictionary {
     target: Arc<Layout>,
     trie: DictionaryTrie,
-    threshold: f64,
 }
 
 struct LayoutIndexes<'a> {
@@ -383,6 +382,7 @@ pub(crate) enum DictionaryDecision {
 #[derive(Default)]
 pub(crate) struct DictionaryAutoSwitch {
     dictionaries: Vec<Dictionary>,
+    threshold: f64,
     ambiguity_score_floor: Option<f64>,
     punctuation: Option<PunctuationRuns>,
     split_score_penalty: f64,
@@ -434,16 +434,18 @@ impl DictionaryAutoSwitch {
             return Err(invalid("Exactly two dictionaries must be configured"));
         }
         if entries.len() == DICTIONARY_COUNT
-            && settings.auto_switch
+            && settings.general.auto_switch
             && layout_count()? > DICTIONARY_COUNT
         {
             return Err(invalid(
                 "Dictionary auto-switch supports at most two KDE layouts",
             ));
         }
-        let skip_pattern =
-            compile_full_match_pattern(&settings.dict_skip_pattern, "dict_skip_pattern")?;
-        let punctuation = PunctuationRuns::new(&settings.punctuation)?;
+        let skip_pattern = compile_full_match_pattern(
+            &settings.heuristics.dict_skip_pattern,
+            "dict_skip_pattern",
+        )?;
+        let punctuation = PunctuationRuns::new(&settings.heuristics.punctuation)?;
         let mut targets = HashSet::new();
         let mut dictionaries = Vec::new();
         for entry in entries {
@@ -464,12 +466,6 @@ impl DictionaryAutoSwitch {
                 }
                 None => setting.file,
             };
-            if !setting.threshold.is_finite() || setting.threshold <= 0.0 {
-                return Err(invalid(format!(
-                    "dict {:?}: threshold must be finite and positive",
-                    entry.target
-                )));
-            }
             let target = resolve(&entry.target)?;
             let trie = std::fs::File::open(&path)
                 .and_then(|file| {
@@ -489,20 +485,17 @@ impl DictionaryAutoSwitch {
                     )
                 })
                 .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
-            dictionaries.push(Dictionary {
-                target,
-                trie,
-                threshold: setting.threshold,
-            });
+            dictionaries.push(Dictionary { target, trie });
         }
         if dictionaries.len() < DICTIONARY_COUNT {
             dictionaries.clear();
         }
         Ok(Self {
             dictionaries,
-            ambiguity_score_floor: settings.ambiguity_score_floor,
+            threshold: settings.heuristics.threshold,
+            ambiguity_score_floor: settings.heuristics.ambiguity_score_floor,
             punctuation,
-            split_score_penalty: settings.split_score_penalty,
+            split_score_penalty: settings.heuristics.split_score_penalty,
             ..Self::default()
         })
     }
@@ -518,11 +511,8 @@ impl DictionaryAutoSwitch {
         Some([&first.target, &second.target])
     }
 
-    pub(crate) fn threshold(&self, layout: &Layout) -> Option<f64> {
-        self.dictionaries
-            .iter()
-            .find(|dictionary| dictionary.target.name() == layout.name())
-            .map(|dictionary| dictionary.threshold)
+    pub(crate) fn threshold(&self) -> f64 {
+        self.threshold
     }
 
     fn layout_score(
@@ -621,15 +611,13 @@ impl DictionaryAutoSwitch {
         } else {
             delta
         };
-        let is_switch = switch_delta_score > alternative.threshold;
-        let ambiguity_lower_bound = self
-            .ambiguity_score_floor
-            .unwrap_or(-current_score.dictionary.threshold);
+        let is_switch = switch_delta_score > self.threshold;
+        let ambiguity_lower_bound = self.ambiguity_score_floor.unwrap_or(-self.threshold);
         let is_ambiguous = is_word_end
             && has_current_score
             && has_alternative_score
             && delta >= ambiguity_lower_bound
-            && delta <= alternative.threshold;
+            && delta <= self.threshold;
         if !is_switch && !is_ambiguous {
             return DictionaryDecision::Keep;
         }
@@ -698,16 +686,17 @@ impl DictionaryAutoSwitch {
 
 #[cfg(test)]
 pub(crate) fn test_dictionaries(
-    entries: [(&str, &str, &str, f64); DICTIONARY_COUNT],
+    threshold: f64,
+    entries: [(&str, &str, &str); DICTIONARY_COUNT],
 ) -> DictionaryAutoSwitch {
     DictionaryAutoSwitch {
+        threshold,
         ambiguity_score_floor: None,
         dictionaries: entries
             .iter()
-            .map(|&(name, variant, records, threshold)| Dictionary {
+            .map(|&(name, variant, records)| Dictionary {
                 target: Arc::new(Layout::new(name, variant, "", "")),
                 trie: DictionaryTrie::read(records.as_bytes(), None).unwrap(),
-                threshold,
             })
             .collect(),
         punctuation: PunctuationRuns::new(crate::config::DEFAULT_PUNCTUATION).unwrap(),
@@ -869,9 +858,9 @@ mod tests {
         std::fs::write(&us, us_records).unwrap();
         std::fs::write(&ru, ru_records).unwrap();
         let config = crate::config::from_contents(&format!(
-            "switch_key = 'KEY_PAUSE'\nauto_switch = false\n{settings}\n\
-             [[dict]]\ntarget = 'us'\nfile = {us:?}\nthreshold = 5.0\n\
-             [[dict]]\ntarget = 'ru'\nfile = {ru:?}\nthreshold = 7.0\n"
+            "hotkeys.switch_key = 'KEY_PAUSE'\ngeneral.auto_switch = false\nheuristics.threshold = 5.0\n{settings}\n\
+             [[dict]]\ntarget = 'us'\nfile = {us:?}\n\
+             [[dict]]\ntarget = 'ru'\nfile = {ru:?}\n"
         ))
         .unwrap();
         DictionaryAutoSwitch::load(
@@ -884,7 +873,7 @@ mod tests {
     #[test]
     fn filters_both_dictionaries_when_loading_configuration() {
         let dictionaries = load_dictionaries_with_settings(
-            "dict_skip_pattern = '.*[0-9].*'",
+            "heuristics.dict_skip_pattern = '.*[0-9].*'",
             "abc1 100\napple 10\n",
             "абв2 200\nабрикос 20\n",
         )
@@ -915,7 +904,7 @@ mod tests {
             ),
         ] {
             let error = load_dictionaries_with_settings(
-                &format!("dict_skip_pattern = '{pattern}'"),
+                &format!("heuristics.dict_skip_pattern = '{pattern}'"),
                 "cat 1",
                 records,
             )
@@ -930,10 +919,10 @@ mod tests {
         for (settings, expected) in [
             ("", [true, true, true, true, true, false]),
             (
-                r"punctuation = '[./\\]'",
+                r"heuristics.punctuation = '[./\\]'",
                 [true, false, false, false, false, false],
             ),
-            ("punctuation = ''", [false; 6]),
+            ("heuristics.punctuation = ''", [false; 6]),
         ] {
             let dictionaries = load_dictionaries_with_settings(settings, "cat 1", "кот 1").unwrap();
             for (token, matches) in ["../", "!?", "~", "<", ">", "v1.2"]
@@ -950,9 +939,10 @@ mod tests {
                 );
             }
         }
-        let error = load_dictionaries_with_settings("punctuation = '['", "cat 1", "кот 1")
-            .err()
-            .expect("invalid punctuation regex should fail to load");
+        let error =
+            load_dictionaries_with_settings("heuristics.punctuation = '['", "cat 1", "кот 1")
+                .err()
+                .expect("invalid punctuation regex should fail to load");
         assert!(error.to_string().contains("Invalid punctuation"), "{error}");
         let runs = PunctuationRuns::new(";|ж").unwrap().unwrap();
         assert!(runs.full.is_match(";ж;"));
@@ -964,8 +954,8 @@ mod tests {
         let current = Layout::new("us", "", "", "");
         for (settings, should_switch) in [
             ("", false),
-            (r"punctuation = '[./\\]'", true),
-            ("punctuation = ''", true),
+            (r"heuristics.punctuation = '[./\\]'", true),
+            ("heuristics.punctuation = ''", true),
         ] {
             let dictionaries = load_dictionaries_with_settings(settings, "cat 1", "ёж 1").unwrap();
             let mut word = word_from_keys(&[KeyCode::KEY_GRAVE, KeyCode::KEY_SEMICOLON]);
@@ -1016,8 +1006,7 @@ mod tests {
             (".git 6\ngit 2", 0.75_f64.log2(), 0.75_f64.log2()),
             ("git 8", 0.0, 0.0),
         ] {
-            let dictionaries =
-                test_dictionaries([("us", "", records, 5.0), ("ru", "", "юпше 1", 5.0)]);
+            let dictionaries = test_dictionaries(5.0, [("us", "", records), ("ru", "", "юпше 1")]);
             let word = word_from_keys(&[
                 KeyCode::KEY_DOT,
                 KeyCode::KEY_G,
@@ -1049,7 +1038,7 @@ mod tests {
                 0.0,
             ),
             (
-                "punctuation = ''",
+                "heuristics.punctuation = ''",
                 &[
                     KeyCode::KEY_DOT,
                     KeyCode::KEY_G,
@@ -1059,7 +1048,7 @@ mod tests {
                 f64::NEG_INFINITY,
             ),
             (
-                r"punctuation = '\.|,'",
+                r"heuristics.punctuation = '\.|,'",
                 &[
                     KeyCode::KEY_DOT,
                     KeyCode::KEY_DOT,
@@ -1070,7 +1059,7 @@ mod tests {
                 0.0,
             ),
             (
-                r"punctuation = '\.|,'",
+                r"heuristics.punctuation = '\.|,'",
                 &[
                     KeyCode::KEY_A,
                     KeyCode::KEY_COMMA,
@@ -1103,10 +1092,13 @@ mod tests {
         use crate::punctuation::Punctuation;
         use KeyCode as K;
 
-        let dictionaries = test_dictionaries([
-            ("us", "", "git 2\ngithub 5\ngit;more 1", 5.0),
-            ("ru", "", "пшежня 1", 5.0),
-        ]);
+        let dictionaries = test_dictionaries(
+            5.0,
+            [
+                ("us", "", "git 2\ngithub 5\ngit;more 1"),
+                ("ru", "", "пшежня 1"),
+            ],
+        );
         let [us, ru] = dictionaries
             .layout_pair()
             .unwrap()
@@ -1147,7 +1139,10 @@ mod tests {
     fn only_configured_trailing_punctuation_enables_exact_trimmed_lookup() {
         use KeyCode as K;
 
-        for (settings, score) in [(r"punctuation = '\$'", 0.0), ("", f64::NEG_INFINITY)] {
+        for (settings, score) in [
+            (r"heuristics.punctuation = '\$'", 0.0),
+            ("", f64::NEG_INFINITY),
+        ] {
             let dictionaries = load_dictionaries_with_settings(settings, "git 1", "кот 1").unwrap();
             let mut word = word_from_keys(&[K::KEY_G, K::KEY_I, K::KEY_T]);
             push_key(
@@ -1160,10 +1155,10 @@ mod tests {
             assert_eq!(layout_total(&dictionaries, &word, 0, false), Some(score));
         }
 
-        let dictionaries = test_dictionaries([
-            ("us", "", "github 1\ngit;hub 1", 5.0),
-            ("ru", "", "кот 1", 5.0),
-        ]);
+        let dictionaries = test_dictionaries(
+            5.0,
+            [("us", "", "github 1\ngit;hub 1"), ("ru", "", "кот 1")],
+        );
         let mut word = word_from_keys(&[K::KEY_G, K::KEY_I, K::KEY_T, K::KEY_SEMICOLON]);
         assert_eq!(
             dictionaries
@@ -1197,10 +1192,10 @@ mod tests {
     {
         use KeyCode as K;
 
-        let dictionaries = test_dictionaries([
-            ("us", "", "foo 4\nbar 1\nbart 3", 5.0),
-            ("ru", "", "кот 1", 5.0),
-        ]);
+        let dictionaries = test_dictionaries(
+            5.0,
+            [("us", "", "foo 4\nbar 1\nbart 3"), ("ru", "", "кот 1")],
+        );
         let ru = Layout::new("ru", "", "", "");
         let mut word = word_from_keys(&[
             K::KEY_F,
@@ -1233,10 +1228,13 @@ mod tests {
     fn splits_at_different_characters_in_the_two_layouts() {
         use KeyCode as K;
 
-        let mut dictionaries = test_dictionaries([
-            ("us", "", "foo 2\nbar$baz 6", 5.0),
-            ("ru", "", "ащщжифк 4\nифя 1\nя 3", 5.0),
-        ]);
+        let mut dictionaries = test_dictionaries(
+            5.0,
+            [
+                ("us", "", "foo 2\nbar$baz 6"),
+                ("ru", "", "ащщжифк 4\nифя 1\nя 3"),
+            ],
+        );
         let us = Layout::new("us", "", "", "");
         let mut word = word_from_keys(&[
             K::KEY_F,
@@ -1278,10 +1276,13 @@ mod tests {
     fn applies_split_penalty_before_selecting_the_winning_key() {
         use KeyCode as K;
 
-        let mut dictionaries = test_dictionaries([
-            ("us", "", "a 1\na.b 1\nb 1\nbb 1\nz 4", 5.0),
-            ("ru", "", "кот 1", 5.0),
-        ]);
+        let mut dictionaries = test_dictionaries(
+            5.0,
+            [
+                ("us", "", "a 1\na.b 1\nb 1\nbb 1\nz 4"),
+                ("ru", "", "кот 1"),
+            ],
+        );
         let word = word_from_keys(&[K::KEY_A, K::KEY_DOT, K::KEY_B]);
         for _ in 0..2 {
             dictionaries.learned.increment("us", "a").unwrap();
@@ -1306,10 +1307,10 @@ mod tests {
     fn logs_the_penalized_split_score_used_to_decide_switching() {
         use KeyCode as K;
 
-        let mut dictionaries = test_dictionaries([
-            ("us", "", "a 63\nb 1\nz 64", 1.5),
-            ("ru", "", "фюи 1\nя 511", 5.0),
-        ]);
+        let mut dictionaries = test_dictionaries(
+            1.5,
+            [("us", "", "a 63\nb 1\nz 64"), ("ru", "", "фюи 1\nя 511")],
+        );
         dictionaries.learned.increment("ru", "фюи").unwrap();
         for _ in 0..2 {
             dictionaries.learned.increment("us", "b").unwrap();
@@ -1333,10 +1334,10 @@ mod tests {
     fn scores_split_parts_by_total_and_falls_back_when_a_part_is_missing() {
         use KeyCode as K;
 
-        let mut dictionaries = test_dictionaries([
-            ("us", "", "a 1\na.b 1\nb 2\nz 4", 5.0),
-            ("ru", "", "кот 1", 5.0),
-        ]);
+        let mut dictionaries = test_dictionaries(
+            5.0,
+            [("us", "", "a 1\na.b 1\nb 2\nz 4"), ("ru", "", "кот 1")],
+        );
         let word = word_from_keys(&[K::KEY_A, K::KEY_DOT, K::KEY_B]);
         for expected_key in ["a ", "b "] {
             dictionaries.learned.increment("us", "a").unwrap();
@@ -1345,10 +1346,10 @@ mod tests {
             assert_eq!(score.total, -2.0);
         }
 
-        let dictionaries = test_dictionaries([
-            ("us", "", "a.b 1\napple 1\nb 2\nz 4", 5.0),
-            ("ru", "", "кот 1", 5.0),
-        ]);
+        let dictionaries = test_dictionaries(
+            5.0,
+            [("us", "", "a.b 1\napple 1\nb 2\nz 4"), ("ru", "", "кот 1")],
+        );
         assert_eq!(layout_total(&dictionaries, &word, 0, false), Some(-3.0));
     }
 
@@ -1357,7 +1358,7 @@ mod tests {
         use KeyCode as K;
 
         let mut dictionaries =
-            test_dictionaries([("us", "", "git 1\nz 1", 5.0), ("ru", "", "кот 1", 5.0)]);
+            test_dictionaries(5.0, [("us", "", "git 1\nz 1"), ("ru", "", "кот 1")]);
         let plain = word_from_keys(&[K::KEY_G, K::KEY_I, K::KEY_T]);
         let mut punctuated = plain.clone();
         push_key(
@@ -1393,10 +1394,13 @@ mod tests {
 
         let us = Layout::new("us", "", "", "");
         let ru = Layout::new("ru", "", "", "");
-        let mut dictionaries = test_dictionaries([
-            ("us", "", ";git 1\ngit 2\ngithub 5", 5.0),
-            ("ru", "", "жпше 1\nя 7", 5.0),
-        ]);
+        let mut dictionaries = test_dictionaries(
+            5.0,
+            [
+                ("us", "", ";git 1\ngit 2\ngithub 5"),
+                ("ru", "", "жпше 1\nя 7"),
+            ],
+        );
         let word = word_from_keys(&[K::KEY_SEMICOLON, K::KEY_G, K::KEY_I, K::KEY_T]);
 
         for key in ["git", "git", "github", "github", "github"] {
@@ -1426,10 +1430,10 @@ mod tests {
         use KeyCode as K;
 
         let us = Layout::new("us", "", "", "");
-        let mut dictionaries = test_dictionaries([
-            ("us", "", ";git 1\nz 4095", 4.0),
-            ("ru", "", "жпше 1\nя 127", 4.0),
-        ]);
+        let mut dictionaries = test_dictionaries(
+            4.0,
+            [("us", "", ";git 1\nz 4095"), ("ru", "", "жпше 1\nя 127")],
+        );
         let word = word_from_keys(&[K::KEY_SEMICOLON, K::KEY_G, K::KEY_I, K::KEY_T]);
         let mut count = 0;
         for (next_count, expected_base, expected_delta) in
@@ -1480,8 +1484,7 @@ mod tests {
 
     #[test]
     fn comparison_is_unavailable_when_a_search_stroke_cannot_be_converted() {
-        let dictionaries =
-            test_dictionaries([("us", "intl", "apple 1", 5.0), ("ru", "", "я 1", 5.0)]);
+        let dictionaries = test_dictionaries(5.0, [("us", "intl", "apple 1"), ("ru", "", "я 1")]);
         let word = word_from_keys(&[KeyCode::KEY_A, KeyCode::KEY_APOSTROPHE]);
         for (name, variant) in [("us", "intl"), ("ru", "")] {
             let current = Layout::new(name, variant, "", "");
@@ -1497,10 +1500,10 @@ mod tests {
 
     #[test]
     fn score_grows_as_both_prefix_frequencies_fall() {
-        let dictionaries = test_dictionaries([
-            ("us", "", "a 128\nap 128", 5.0),
-            ("ru", "", "ф 31\nфз 1\nя 96", 7.0),
-        ]);
+        let dictionaries = test_dictionaries(
+            5.0,
+            [("us", "", "a 128\nap 128"), ("ru", "", "ф 31\nфз 1\nя 96")],
+        );
         let current = Layout::new("ru", "", "", "");
         let mut word = Word::default();
         for (key, expected_score, expected_target) in [
@@ -1524,10 +1527,13 @@ mod tests {
     fn ambiguity_uses_inclusive_delta_bounds_and_optional_lower_bound() {
         use DictionaryDecision::{Ambiguous, Keep, Switch};
 
-        let mut dictionaries = test_dictionaries([
-            ("us", "", "a 1\nb 4\nz 1048571", 2.0),
-            ("ru", "", "ф 4\nи 1\nя 1048571", 2.0),
-        ]);
+        let mut dictionaries = test_dictionaries(
+            2.0,
+            [
+                ("us", "", "a 1\nb 4\nz 1048571"),
+                ("ru", "", "ф 4\nи 1\nя 1048571"),
+            ],
+        );
         let us = Layout::new("us", "", "", "");
         let a = word_from_keys(&[KeyCode::KEY_A]);
         let b = word_from_keys(&[KeyCode::KEY_B]);
@@ -1575,7 +1581,7 @@ mod tests {
         use DictionaryDecision::{Ambiguous, Keep};
 
         let mut dictionaries =
-            test_dictionaries([("us", "", "a 1\nz 131071", 2.0), ("ru", "", "я 1", 2.0)]);
+            test_dictionaries(2.0, [("us", "", "a 1\nz 131071"), ("ru", "", "я 1")]);
         let us = Layout::new("us", "", "", "");
         let a = word_from_keys(&[KeyCode::KEY_A]);
         let missing = word_from_keys(&[KeyCode::KEY_B]);
@@ -1591,26 +1597,13 @@ mod tests {
     }
 
     #[test]
-    fn two_dictionaries_use_strict_destination_thresholds_in_both_directions() {
+    fn two_dictionaries_use_one_strict_threshold_in_both_directions() {
         for (source, destination, key) in
             [("ru", "us", KeyCode::KEY_A), ("us", "ru", KeyCode::KEY_B)]
         {
-            for (source_threshold, destination_threshold, expected) in [
-                (4.0, 2.0, Some(destination)),
-                (2.0, 3.0, None),
-                (2.0, 4.0, None),
-            ] {
-                let thresholds = |name| {
-                    if name == source {
-                        source_threshold
-                    } else {
-                        destination_threshold
-                    }
-                };
-                let dictionaries = test_dictionaries([
-                    ("us", "", "a 8\nb 1", thresholds("us")),
-                    ("ru", "", "ф 1\nи 8", thresholds("ru")),
-                ]);
+            for (threshold, expected) in [(2.0, Some(destination)), (3.0, None), (4.0, None)] {
+                let dictionaries =
+                    test_dictionaries(threshold, [("us", "", "a 8\nb 1"), ("ru", "", "ф 1\nи 8")]);
                 let mut word = Word::default();
                 push_key(&mut word, Stroke { key, shift: true });
                 let target = dictionaries.target(&word, &Layout::new(source, "", "", ""), false);
@@ -1621,8 +1614,7 @@ mod tests {
 
     #[test]
     fn zero_frequencies_only_switch_to_a_present_prefix() {
-        let dictionaries =
-            test_dictionaries([("us", "", "a 1\nc 1000", 5.0), ("ru", "", "и 1", 7.0)]);
+        let dictionaries = test_dictionaries(5.0, [("us", "", "a 1\nc 1000"), ("ru", "", "и 1")]);
         let current = Layout::new("ru", "", "", "");
         for (key, expected_score, expected_target) in [
             (KeyCode::KEY_A, Some(f64::INFINITY), Some("us")),
@@ -1644,10 +1636,13 @@ mod tests {
 
     #[test]
     fn first_space_scores_complete_words() {
-        let dictionaries = test_dictionaries([
-            ("us", "", "a 8\nap 1\nbp 2\nc 8\nd 13", 3.0),
-            ("ru", "", "ф 1\nфз 8\nиз 2\nсз 8\nя 13", 3.0),
-        ]);
+        let dictionaries = test_dictionaries(
+            3.0,
+            [
+                ("us", "", "a 8\nap 1\nbp 2\nc 8\nd 13"),
+                ("ru", "", "ф 1\nфз 8\nиз 2\nсз 8\nя 13"),
+            ],
+        );
         let current = Layout::new("ru", "", "", "");
         for (key, expected_score, expected_target) in [
             (KeyCode::KEY_A, Some(3.0), None),
@@ -1679,10 +1674,13 @@ mod tests {
             shift: false,
         };
         for scale in [1, 10] {
-            let mut dictionaries = test_dictionaries([
-                ("us", "", &format!("a {scale}\nb {}", 65_535 * scale), 2.0),
-                ("ru", "", &format!("я {}\nф 0", 8 * scale), 2.0),
-            ]);
+            let mut dictionaries = test_dictionaries(
+                2.0,
+                [
+                    ("us", "", &format!("a {scale}\nb {}", 65_535 * scale)),
+                    ("ru", "", &format!("я {}\nф 0", 8 * scale)),
+                ],
+            );
             let mut word = Word::default();
             push_key(&mut word, stroke);
             assert_eq!(
@@ -1740,7 +1738,7 @@ mod tests {
         let path = directory.path().join("config.toml");
         let load = || {
             let (config, _) = crate::config::load_from(&path).unwrap();
-            assert!(!config.auto_switch);
+            assert!(!config.general.auto_switch);
             DictionaryAutoSwitch::load_with_progress(
                 &config,
                 directory.path(),
@@ -1777,15 +1775,12 @@ mod tests {
             NEXT_ID.fetch_add(1, Ordering::Relaxed),
         ));
         std::fs::write(&path, "a 1\n").unwrap();
-        let dictionary = |target, file: &std::path::Path, threshold| {
-            format!(
-                "[[dict]]\ntarget = '{target}'\nfile = {:?}\nthreshold = {threshold}\n",
-                file
-            )
+        let dictionary = |target, file: &std::path::Path| {
+            format!("[[dict]]\ntarget = '{target}'\nfile = {file:?}\n")
         };
         let compile = |contents: &str, count, is_enabled| {
             let settings = crate::config::from_contents(&format!(
-                "switch_key = 'KEY_PAUSE'\nauto_switch = {is_enabled}\n{contents}",
+                "hotkeys.switch_key = 'KEY_PAUSE'\ngeneral.auto_switch = {is_enabled}\n{contents}",
             ))
             .unwrap();
             DictionaryAutoSwitch::load(
@@ -1797,8 +1792,8 @@ mod tests {
                 || Ok(count),
             )
         };
-        let us = dictionary("us", &path, "5.0");
-        let ru = dictionary("ru", &path, "7.0");
+        let us = dictionary("us", &path);
+        let ru = dictionary("ru", &path);
         let valid = format!("{us}{ru}");
         assert_eq!(compile(&valid, 2, true).unwrap().dictionaries.len(), 2);
         assert!(compile(&valid, 3, true).is_err());
@@ -1809,7 +1804,7 @@ mod tests {
             }
         }
         for setting in ["dict_skip_pattern", "punctuation"] {
-            let error = compile(&format!("{setting} = '['"), 2, false)
+            let error = compile(&format!("heuristics.{setting} = '['"), 2, false)
                 .err()
                 .unwrap();
             assert!(error.to_string().contains(setting));
@@ -1819,11 +1814,13 @@ mod tests {
                 assert!(compile(&invalid_config, 2, is_enabled).is_err());
             }
         }
-        for threshold in ["0", "-0.01", "nan", "inf", "-inf"] {
-            let invalid_config = format!("{}{}", dictionary("us", &path, threshold), ru);
-            assert!(compile(&invalid_config, 2, true).is_err());
-        }
-        let invalid_target = format!("{}{}", dictionary("invalid", &path, "5.0"), ru);
+        let legacy = format!("heuristics.threshold = 7.0\n{us}threshold = 5.0\n{ru}");
+        let error = compile(&legacy, 2, true).err().unwrap().to_string();
+        assert!(
+            error.contains(r#"dict "us": move threshold to heuristics.threshold"#),
+            "{error}"
+        );
+        let invalid_target = format!("{}{}", dictionary("invalid", &path), ru);
         assert!(compile(&invalid_target, 2, true).is_err());
         std::fs::remove_file(&path).unwrap();
         for is_enabled in [false, true] {
@@ -1835,7 +1832,7 @@ mod tests {
     fn validates_only_current_dictionary_entries() {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("words"), "word 1\n").unwrap();
-        let contents = "switch_key = 'KEY_PAUSE'\n[[dict]]\ntarget = 'us'\nfile = 'words'\nthreshold = 5.0\n[[dict]]\ntarget = 'ru'\nfile = 'missing'\nthreshold = 5.0\n[[dict]]\ntarget = 'de'\nfile = '/invalid'\nthreshold = 'invalid'\n";
+        let contents = "hotkeys.switch_key = 'KEY_PAUSE'\n[[dict]]\ntarget = 'us'\nfile = 'words'\n[[dict]]\ntarget = 'ru'\nfile = 'missing'\n[[dict]]\ntarget = 'de'\nfile = '/invalid'\nthreshold = 'invalid'\n";
         let config = crate::config::from_contents(contents).unwrap();
         let load = |names: &[&str]| {
             DictionaryAutoSwitch::load_with_progress(
@@ -1854,7 +1851,11 @@ mod tests {
                 .to_string()
                 .contains("missing")
         );
-        assert!(load(&["us", "de"]).is_err());
+        let error = load(&["us", "de"]).err().unwrap().to_string();
+        assert!(
+            error.contains(r#"dict "de": move threshold to heuristics.threshold"#),
+            "{error}"
+        );
         assert_eq!(
             load(&["us", "ru", "de"]).err().unwrap().to_string(),
             "Exactly two dictionaries must be configured"

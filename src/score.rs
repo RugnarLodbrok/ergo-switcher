@@ -63,7 +63,7 @@ impl ScoreSession {
                 "Exactly two dictionaries must be configured",
             ));
         }
-        let mut punctuation = Punctuation::new(&config.punctuation)?;
+        let mut punctuation = Punctuation::new(&config.heuristics.punctuation)?;
         punctuation.update_layouts(layouts);
         if is_learned_enabled {
             dictionaries.learned = LearnedRules::load(config_file.learned_rules_path())?;
@@ -104,11 +104,7 @@ impl ScoreSession {
     fn trace(&self, line: &str, threshold_override: Option<f64>) -> Result<String, String> {
         let request = self.resolve_request(line)?;
         let direction = request.direction;
-        let threshold = threshold_override.unwrap_or_else(|| {
-            self.dictionaries
-                .threshold(&direction.to)
-                .expect("configured target layout")
-        });
+        let threshold = threshold_override.unwrap_or_else(|| self.dictionaries.threshold());
         let mut table = ScoreTable::new(direction.from.name(), direction.to.name(), threshold);
         self.visit_prefixes(request, |word, from_text, to_text, is_word_end| {
             let comparison = self

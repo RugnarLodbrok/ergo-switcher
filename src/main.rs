@@ -49,7 +49,7 @@ fn run() -> io::Result<ShutdownReason> {
     if let Some(warning) = warning {
         log::warn!("true-switcher: {warning}");
     }
-    log::set_max_level(config.log_level);
+    log::set_max_level(config.general.log_level);
     let tray_events = tray::Tray::start(
         sender.clone(),
         &config,
@@ -96,8 +96,8 @@ fn disable_autoswitch_without_pair(
     config: &mut config::Configuration,
     is_dictionary_pair_loaded: bool,
 ) -> Option<&'static str> {
-    if config.auto_switch && !is_dictionary_pair_loaded {
-        config.auto_switch = false;
+    if config.general.auto_switch && !is_dictionary_pair_loaded {
+        config.general.auto_switch = false;
         Some("Dictionary auto-switch disabled: two current dictionaries are required")
     } else {
         None
@@ -153,7 +153,7 @@ mod tests {
     fn startup_without_a_pair_uses_effective_settings_without_saving() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
-        let contents = "switch_key = 'KEY_PAUSE'\nauto_switch = true\npattern_switch = true\n";
+        let contents = "hotkeys.switch_key = 'KEY_PAUSE'\ngeneral.auto_switch = true\ngeneral.pattern_switch = true\n";
         std::fs::write(&path, contents).unwrap();
         let (mut config, _) = crate::config::load_from(&path).unwrap();
         assert!(super::disable_autoswitch_without_pair(&mut config, true).is_none());

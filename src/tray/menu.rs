@@ -109,7 +109,7 @@ impl RuntimeMenu {
             state: Mutex::new(MenuState {
                 settings: config.into(),
                 availability: AutoSwitchAvailability::UnknownLayoutCount,
-                log_level: config.log_level,
+                log_level: config.general.log_level,
                 hotkeys: config.hotkeys(),
             }),
             download_menu: (!is_dictionary_pair_loaded).then(|| {

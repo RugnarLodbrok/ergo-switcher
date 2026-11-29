@@ -232,7 +232,11 @@ fn runtime_menu_exports_log_levels_in_a_submenu() {
     let (sender, _events) = InputEvents::new();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.toml");
-    fs::write(&path, format!("{RUNTIME_CONFIG}log_level = 'debug'\n")).unwrap();
+    fs::write(
+        &path,
+        format!("{RUNTIME_CONFIG}general.log_level = 'debug'\n"),
+    )
+    .unwrap();
     export_runtime_menu(&tray, sender, &path, false, || Ok(2));
     let menu = Proxy::new(
         &client,
@@ -301,7 +305,8 @@ fn runtime_menu_exports_log_levels_in_a_submenu() {
     );
 }
 
-const RUNTIME_CONFIG: &str = "switch_key = 'KEY_PAUSE'\nauto_switch_sound = false\n";
+const RUNTIME_CONFIG: &str =
+    "hotkeys.switch_key = 'KEY_PAUSE'\ngeneral.auto_switch_sound = false\n";
 
 #[test]
 fn edit_hotkeys_menu_displays_assignments_and_requests_recording_for_each_row() {
@@ -314,7 +319,7 @@ fn edit_hotkeys_menu_displays_assignments_and_requests_recording_for_each_row() 
     let (sender, events) = TrayEvents::new();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.toml");
-    fs::write(&path, "switch_key = 'KEY_F12'").unwrap();
+    fs::write(&path, "hotkeys.switch_key = 'KEY_F12'").unwrap();
     export_runtime_menu_with_events(&tray, input, sender, &path, false, || Ok(2));
     let menu = Proxy::new(
         &client,
@@ -802,7 +807,8 @@ fn keyboard_auto_switch_updates_menu_and_saves_only_auto_switch() {
     let (sender, events) = InputEvents::new();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.toml");
-    let original = format!("{RUNTIME_CONFIG}pattern_switch = true\nauto_switch = true\n");
+    let original =
+        format!("{RUNTIME_CONFIG}general.pattern_switch = true\ngeneral.auto_switch = true\n");
     fs::write(&path, &original).unwrap();
     let count = Arc::new(AtomicUsize::new(3));
     let settings = export_runtime_menu(&tray, sender, &path, true, {
@@ -821,7 +827,7 @@ fn keyboard_auto_switch_updates_menu_and_saves_only_auto_switch() {
     menu::Menu::toggle_auto_switch(&tray).unwrap();
     updates.next().unwrap();
     assert_eq!(menu_property::<i32>(&menu, 3, "toggle-state"), 0);
-    let disabled = original.replace("auto_switch = true", "auto_switch = false");
+    let disabled = original.replace("general.auto_switch = true", "general.auto_switch = false");
     assert_eq!(fs::read_to_string(&path).unwrap(), disabled);
     menu::Menu::toggle_auto_switch(&tray).unwrap();
     assert_eq!(
@@ -933,8 +939,8 @@ fn runtime_menu_requires_loaded_dictionaries_until_reload() {
             fs::write(
                 &path,
                 format!(
-                    "{RUNTIME_CONFIG}[[dict]]\ntarget = 'us'\nfile = 'words.txt'\nthreshold = 15.0\n\
-                     [[dict]]\ntarget = 'ru'\nfile = 'words.txt'\nthreshold = 15.0\n"
+                    "{RUNTIME_CONFIG}[[dict]]\ntarget = 'us'\nfile = 'words.txt'\n\
+                     [[dict]]\ntarget = 'ru'\nfile = 'words.txt'\n"
                 ),
             )
             .unwrap();
@@ -980,7 +986,7 @@ fn runtime_menu_saves_immediately_and_reload_reads_saved_settings() {
             assert!(
                 fs::read_to_string(&path)
                     .unwrap()
-                    .contains("pattern_switch = true")
+                    .contains("general.pattern_switch = true")
             );
             assert_eq!(menu_property::<String>(&menu, 7, "type"), "separator");
         }
@@ -1341,9 +1347,8 @@ fn selected_dictionary_download_reuses_one_notification_and_saves_before_reload(
     let config = fs::read_to_string(&path).unwrap();
     assert!(config.contains("dicts/frequency-words-2018/us/en_full.txt"));
     assert!(config.contains("dicts/frequency-words-2018/ru/ru_full.txt"));
-    assert!(config.contains("auto_switch = false"));
-
     let (config, file) = crate::config::load_from(&path).unwrap();
+    assert!(!config.general.auto_switch);
     let dictionaries = crate::dictionary::DictionaryAutoSwitch::load_with_progress(
         &config,
         file.directory(),

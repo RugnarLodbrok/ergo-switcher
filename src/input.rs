@@ -161,7 +161,7 @@ impl Input {
             tray_events,
             pending: PendingSwitch::default(),
             is_backing_off: false,
-            mouse_motion_pause: Duration::from_millis(config.mouse_motion_pause_ms),
+            mouse_motion_pause: Duration::from_millis(config.general.mouse_motion_pause_ms),
             last_mouse_motion: None,
         };
         let monitor = devices::Monitor::new()?;
@@ -1397,8 +1397,8 @@ pub(crate) mod tests {
         input.pending.cancel();
         let settings = crate::config::from_contents(
             r#"
-switch_key = 'KEY_PAUSE'
-pattern_switch = true
+hotkeys.switch_key = 'KEY_PAUSE'
+general.pattern_switch = true
 [[switch_rules]]
 target = 'us'
 patterns = ['^/[a-z]']
@@ -1423,7 +1423,7 @@ patterns = ['^\.тф']
     fn auto_input_with_patterns(patterns: &str) -> Input {
         let mut input = auto_input();
         let settings = crate::config::from_contents(&format!(
-            "switch_key = 'KEY_PAUSE'\npattern_switch = true\n[[switch_rules]]\ntarget = 'us'\npatterns = [{patterns}]"
+            "hotkeys.switch_key = 'KEY_PAUSE'\ngeneral.pattern_switch = true\n[[switch_rules]]\ntarget = 'us'\npatterns = [{patterns}]"
         ))
         .unwrap();
         input.auto_switch = AutoSwitch::compile(&settings, |name| Ok(layout(name))).unwrap();
@@ -1442,9 +1442,9 @@ patterns = ['^\.тф']
     }
 
     fn enable_punctuation_boundaries(input: &mut Input) {
-        let config = crate::config::from_contents("switch_key = 'KEY_PAUSE'").unwrap();
+        let config = crate::config::from_contents("hotkeys.switch_key = 'KEY_PAUSE'").unwrap();
         input.auto_switch.punctuation =
-            crate::punctuation::Punctuation::new(&config.punctuation).unwrap();
+            crate::punctuation::Punctuation::new(&config.heuristics.punctuation).unwrap();
         input
             .auto_switch
             .update_layouts(vec![(*layout("us")).clone(), (*layout("ru")).clone()]);
@@ -1574,7 +1574,7 @@ patterns = ['^\.тф']
         let (mut input, _) = channel_input();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(crate::learned_rules::FILE_NAME);
-        let config = crate::config::from_contents("switch_key = 'KEY_PAUSE'").unwrap();
+        let config = crate::config::from_contents("hotkeys.switch_key = 'KEY_PAUSE'").unwrap();
         input.auto_switch.dictionaries = crate::dictionary::DictionaryAutoSwitch::load(
             &config,
             |_| panic!("No dictionary layout should be resolved"),
@@ -1639,7 +1639,7 @@ patterns = ['^\.тф']
 
         let mut input = auto_input_with_patterns("'^ca$'");
         input.auto_switch.dictionaries =
-            crate::dictionary::test_dictionaries([("ru", "", "ф 1", 5.0), ("us", "", "c 1", 5.0)]);
+            crate::dictionary::test_dictionaries(5.0, [("ru", "", "ф 1"), ("us", "", "c 1")]);
         let first_press = Instant::now() - Duration::from_millis(10);
         let second_press = first_press + Duration::from_millis(5);
 
@@ -1729,10 +1729,10 @@ patterns = ['^\.тф']
     fn mouse_motion_pause_blocks_dictionary_switch_at_first_space() {
         let mut input = auto_input_with_patterns("");
         input.accept_layout(Some(layout("us")), false);
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", "bkbfoo 1", 5.0),
-            ("ru", "", "или 1", 7.0),
-        ]);
+        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+            7.0,
+            [("us", "", "bkbfoo 1"), ("ru", "", "или 1")],
+        );
         let now = Instant::now();
         input
             .process_message(InputEventMessage::MouseMoved(now), None)
@@ -2680,10 +2680,8 @@ patterns = ['^\.тф']
         use KeyCode as K;
         let mut input = auto_input_with_patterns("'^bkb// $'");
         enable_punctuation_boundaries(&mut input);
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", "bkb 1", 5.0),
-            ("ru", "", "илик 1", 5.0),
-        ]);
+        input.auto_switch.dictionaries =
+            crate::dictionary::test_dictionaries(5.0, [("us", "", "bkb 1"), ("ru", "", "илик 1")]);
         tap_keys(&mut input, [K::KEY_B, K::KEY_K, K::KEY_B]);
         assert!(input.switch_request().is_none());
         assert_eq!(
@@ -2712,10 +2710,8 @@ patterns = ['^\.тф']
         let path = directory.path().join(crate::learned_rules::FILE_NAME);
         std::fs::write(&path, "[us]\n\"/new\" = 3\nnew = 2\nnews = 7\n").unwrap();
         let mut input = auto_input_with_patterns("");
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", "new 1", 5.0),
-            ("ru", "", "туц 1", 5.0),
-        ]);
+        input.auto_switch.dictionaries =
+            crate::dictionary::test_dictionaries(5.0, [("us", "", "new 1"), ("ru", "", "туц 1")]);
         input.auto_switch.dictionaries.learned =
             crate::learned_rules::LearnedRules::load(path).unwrap();
         let us = layout("us");
@@ -2778,10 +2774,10 @@ patterns = ['^\.тф']
     fn ambiguity_is_reassessed_only_on_the_first_space_and_cleared_by_context_reset() {
         let mut input = auto_input_with_patterns("");
         input.accept_layout(Some(layout("us")), false);
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", "a 1\nz 3", 5.0),
-            ("ru", "", "ф 2\nя 2", 5.0),
-        ]);
+        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+            5.0,
+            [("us", "", "a 1\nz 3"), ("ru", "", "ф 2\nя 2")],
+        );
         for (key, expected) in [
             (KeyCode::KEY_A, None),
             (
@@ -2835,10 +2831,10 @@ patterns = ['^\.тф']
             let mut input = auto_input_with_patterns(patterns);
             input.accept_layout(Some(layout(source)), false);
             input.settings.is_auto_switch = is_auto;
-            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-                ("us", "", "a 1\n` 1", 5.0),
-                ("ru", "", "ф 1\nё 1", 5.0),
-            ]);
+            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+                5.0,
+                [("us", "", "a 1\n` 1"), ("ru", "", "ф 1\nё 1")],
+            );
             press(&mut input, key);
             press(&mut input, KeyCode::KEY_SPACE);
             assert_eq!(
@@ -2850,7 +2846,7 @@ patterns = ['^\.тф']
 
         let mut input = auto_input_with_patterns("");
         input.auto_switch.dictionaries =
-            crate::dictionary::test_dictionaries([("us", "", "a 1", 5.0), ("ru", "", "ф 1", 5.0)]);
+            crate::dictionary::test_dictionaries(5.0, [("us", "", "a 1"), ("ru", "", "ф 1")]);
         press(&mut input, KeyCode::KEY_A);
         complete_manual_correction(&mut input, "us");
         press(&mut input, KeyCode::KEY_SPACE);
@@ -2881,13 +2877,13 @@ patterns = ['^\.тф']
         input.pending.cancel();
         input.accept_layout(Some(layout("us")), false);
         let config = crate::config::from_contents(&format!(
-            "switch_key = 'KEY_PAUSE'\npattern_switch = true\n[[switch_rules]]\ntarget = 'gb'\npatterns = [{patterns}]"
+            "hotkeys.switch_key = 'KEY_PAUSE'\ngeneral.pattern_switch = true\n[[switch_rules]]\ntarget = 'gb'\npatterns = [{patterns}]"
         )).unwrap();
         input.auto_switch = AutoSwitch::compile(&config, |name| Ok(layout(name))).unwrap();
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", us_records, 5.0),
-            ("ru", "", "а 1\nиз 1\nкоробки 16", 5.0),
-        ]);
+        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+            5.0,
+            [("us", "", us_records), ("ru", "", "а 1\nиз 1\nкоробки 16")],
+        );
         input
     }
 
@@ -2930,10 +2926,10 @@ patterns = ['^\.тф']
         use KeyCode as K;
         let mut input = auto_input_with_patterns("");
         enable_punctuation_boundaries(&mut input);
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", "us+ru 32", 5.0),
-            ("ru", "", "гы+кг 1\nгы+кы 64", 5.0),
-        ]);
+        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+            5.0,
+            [("us", "", "us+ru 32"), ("ru", "", "гы+кг 1\nгы+кы 64")],
+        );
 
         tap_keys(&mut input, [K::KEY_U, K::KEY_S, K::KEY_KPPLUS, K::KEY_R]);
         assert!(input.switch_request().is_none());
@@ -2957,7 +2953,7 @@ patterns = ['^\.тф']
         input.accept_layout(Some(layout("us")), false);
         enable_punctuation_boundaries(&mut input);
         input.auto_switch.dictionaries =
-            crate::dictionary::test_dictionaries([("us", "", "z 1", 5.0), ("ru", "", "ж 1", 5.0)]);
+            crate::dictionary::test_dictionaries(5.0, [("us", "", "z 1"), ("ru", "", "ж 1")]);
 
         for (key, expected) in [
             (K::KEY_SEMICOLON, None),
@@ -2981,10 +2977,13 @@ patterns = ['^\.тф']
         let mut input = auto_input_with_patterns("");
         input.accept_layout(Some(layout("us")), false);
         enable_punctuation_boundaries(&mut input);
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", "c 16\ncg 8\ncgb 4\nz 36", 5.0),
-            ("ru", "", "ёж 1\nспит 16\nя 47", 5.0),
-        ]);
+        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+            5.0,
+            [
+                ("us", "", "c 16\ncg 8\ncgb 4\nz 36"),
+                ("ru", "", "ёж 1\nспит 16\nя 47"),
+            ],
+        );
 
         tap_keys(&mut input, [K::KEY_GRAVE, K::KEY_SEMICOLON, K::KEY_SPACE]);
         let word = input.latest_word().unwrap();
@@ -3013,10 +3012,8 @@ patterns = ['^\.тф']
             let mut input = auto_input_with_patterns(patterns);
             input.accept_layout(Some(layout("us")), false);
             enable_punctuation_boundaries(&mut input);
-            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-                ("us", "", "z 1", 5.0),
-                ("ru", "", "ж 1", 5.0),
-            ]);
+            input.auto_switch.dictionaries =
+                crate::dictionary::test_dictionaries(5.0, [("us", "", "z 1"), ("ru", "", "ж 1")]);
             let now = Instant::now();
             if is_paused {
                 input
@@ -3042,10 +3039,13 @@ patterns = ['^\.тф']
             let mut input = auto_input_with_patterns("'^; {2}$', '^f {2}$'");
             input.accept_layout(Some(layout("us")), false);
             enable_punctuation_boundaries(&mut input);
-            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-                ("us", "", "z 1\nf 1\ng 32\ngh 16\nx 14", 5.0),
-                ("ru", "", "я 4\nа 1\nж 1\nпра 32\nч 26", 5.0),
-            ]);
+            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+                5.0,
+                [
+                    ("us", "", "z 1\nf 1\ng 32\ngh 16\nx 14"),
+                    ("ru", "", "я 4\nа 1\nж 1\nпра 32\nч 26"),
+                ],
+            );
 
             tap_keys(&mut input, [K::KEY_Z, K::KEY_SPACE]);
             assert_eq!(
@@ -3088,10 +3088,13 @@ patterns = ['^\.тф']
         for is_manually_corrected in [false, true] {
             let mut input = auto_input_with_patterns("");
             enable_punctuation_boundaries(&mut input);
-            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-                ("us", "", "home 4\nconfig 16\nz 12", 5.0),
-                ("ru", "", "рщьу 1\nсщташп 1\nсщташг 4\nя 26", 5.0),
-            ]);
+            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+                5.0,
+                [
+                    ("us", "", "home 4\nconfig 16\nz 12"),
+                    ("ru", "", "рщьу 1\nсщташп 1\nсщташг 4\nя 26"),
+                ],
+            );
             tap_keys(
                 &mut input,
                 [K::KEY_H, K::KEY_O, K::KEY_M, K::KEY_E, K::KEY_SLASH],
@@ -3137,10 +3140,13 @@ patterns = ['^\.тф']
         for is_interrupted in [false, true] {
             let mut input = auto_input_with_patterns("");
             input.accept_layout(Some(layout("us")), false);
-            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-                ("us", "", "a 1\nb 2\nc 1\nz 28", 5.0),
-                ("ru", "", "ф 4\nи 4\nс 8\nя 16", 5.0),
-            ]);
+            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+                5.0,
+                [
+                    ("us", "", "a 1\nb 2\nc 1\nz 28"),
+                    ("ru", "", "ф 4\nи 4\nс 8\nя 16"),
+                ],
+            );
             for (key, delta_score) in [(KeyCode::KEY_A, 2.0), (KeyCode::KEY_B, 1.0)] {
                 tap_keys(&mut input, [key, KeyCode::KEY_SPACE]);
                 assert_eq!(
@@ -3177,10 +3183,13 @@ patterns = ['^\.тф']
         let mut input = auto_input_with_patterns("");
         input.accept_layout(Some(layout("us")), false);
         enable_punctuation_boundaries(&mut input);
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", "z 1\nghf 1\ngh 24\ng 48\nq 1\nx 53", 5.0),
-            ("ru", "", "я 4\nж 1\nпра 16\nй 8\nч 99", 5.0),
-        ]);
+        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+            5.0,
+            [
+                ("us", "", "z 1\nghf 1\ngh 24\ng 48\nq 1\nx 53"),
+                ("ru", "", "я 4\nж 1\nпра 16\nй 8\nч 99"),
+            ],
+        );
 
         tap_keys(&mut input, [K::KEY_Z, K::KEY_SPACE]);
         assert_eq!(
@@ -3217,10 +3226,13 @@ patterns = ['^\.тф']
         for has_ambiguous_word in [false, true] {
             let mut input = auto_input_with_patterns("");
             input.accept_layout(Some(layout("us")), false);
-            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-                ("us", "", "a 2\nb 1\nbx 3\nz 122", 5.0),
-                ("ru", "", "ф 1\nи 64\nя 63", 5.0),
-            ]);
+            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+                5.0,
+                [
+                    ("us", "", "a 2\nb 1\nbx 3\nz 122"),
+                    ("ru", "", "ф 1\nи 64\nя 63"),
+                ],
+            );
             if has_ambiguous_word {
                 tap_keys(&mut input, [KeyCode::KEY_A, KeyCode::KEY_SPACE]);
                 assert_eq!(
@@ -3438,10 +3450,10 @@ patterns = ['^\.тф']
     fn dictionary_switch_keeps_leading_punctuation_in_the_replayed_word() {
         let mut input = auto_input_with_patterns("");
         input.accept_layout(Some(layout("ru")), false);
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", "git 1", 5.0),
-            ("ru", "", "юпше 1\nя 255", 5.0),
-        ]);
+        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+            5.0,
+            [("us", "", "git 1"), ("ru", "", "юпше 1\nя 255")],
+        );
         for key in [
             KeyCode::KEY_DOT,
             KeyCode::KEY_G,
@@ -3468,10 +3480,10 @@ patterns = ['^\.тф']
     fn dictionary_first_space_switches_a_complete_word_and_keeps_the_space() {
         let mut input = auto_input_with_patterns("");
         input.accept_layout(Some(layout("us")), false);
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", "bkbfoo 1", 5.0),
-            ("ru", "", "или 1", 7.0),
-        ]);
+        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+            7.0,
+            [("us", "", "bkbfoo 1"), ("ru", "", "или 1")],
+        );
         for key in [KeyCode::KEY_B, KeyCode::KEY_K, KeyCode::KEY_B] {
             press(&mut input, key);
             statistics_event(&mut input, key, 0);
@@ -3505,7 +3517,7 @@ patterns = ['^\.тф']
     fn regex_still_wins_when_the_learned_counter_favors_the_current_layout() {
         let mut input = auto_input_with_patterns("'^a$'");
         input.auto_switch.dictionaries =
-            crate::dictionary::test_dictionaries([("us", "", "a 1", 0.5), ("ru", "", "ф 1", 0.5)]);
+            crate::dictionary::test_dictionaries(0.5, [("us", "", "a 1"), ("ru", "", "ф 1")]);
         input.remember_word("ru", "ф").unwrap();
         press(&mut input, KeyCode::KEY_A);
         let request = input.switch_request().unwrap();
@@ -3518,7 +3530,7 @@ patterns = ['^\.тф']
         let mut input = auto_input_with_patterns("");
         input.accept_layout(Some(layout("us")), false);
         input.auto_switch.dictionaries =
-            crate::dictionary::test_dictionaries([("us", "", "` 1", 0.5), ("ru", "", "ё 1", 0.5)]);
+            crate::dictionary::test_dictionaries(0.5, [("us", "", "` 1"), ("ru", "", "ё 1")]);
         input.remember_word("ru", "ё").unwrap();
         press(&mut input, KeyCode::KEY_GRAVE);
         assert!(input.automatic_target().is_none());
@@ -3536,10 +3548,13 @@ patterns = ['^\.тф']
         ] {
             let mut input = auto_input_with_patterns("");
             input.accept_layout(Some(layout("us")), false);
-            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-                ("us", "", "apple 1", 5.0),
-                ("ru", "", "ё 1\nёё 1\nёёё 1\nэ 1\nээ 1", 5.0),
-            ]);
+            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+                5.0,
+                [
+                    ("us", "", "apple 1"),
+                    ("ru", "", "ё 1\nёё 1\nёёё 1\nэ 1\nээ 1"),
+                ],
+            );
             if is_shift {
                 press(&mut input, KeyCode::KEY_LEFTSHIFT);
             }
@@ -3571,10 +3586,10 @@ patterns = ['^\.тф']
             let mut input = auto_input_with_patterns("");
             input.accept_layout(Some(layout("us")), false);
             input.settings.is_pattern_switch = false;
-            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-                ("us", "", "apple 1", 5.0),
-                ("ru", "", "ёж 1\nээ 1", 5.0),
-            ]);
+            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+                5.0,
+                [("us", "", "apple 1"), ("ru", "", "ёж 1\nээ 1")],
+            );
             press(&mut input, first_key);
             statistics_event(&mut input, first_key, 0);
             assert!(input.automatic_target().is_none());
@@ -3607,15 +3622,15 @@ patterns = ['^\.тф']
             let mut input = auto_input();
             input.accept_layout(Some(layout("us")), false);
             let settings = crate::config::from_contents(
-                "switch_key = 'KEY_PAUSE'\npattern_switch = true\n\
+                "hotkeys.switch_key = 'KEY_PAUSE'\ngeneral.pattern_switch = true\n\
                  [[switch_rules]]\ntarget = 'ru'\npatterns = ['^ёж ?$']",
             )
             .unwrap();
             input.auto_switch = AutoSwitch::compile(&settings, |name| Ok(layout(name))).unwrap();
-            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-                ("us", "", "banana 1", 5.0),
-                ("ru", "", "ёж 1\nэф 1", 5.0),
-            ]);
+            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+                5.0,
+                [("us", "", "banana 1"), ("ru", "", "ёж 1\nэф 1")],
+            );
             press(&mut input, first_key);
             statistics_event(&mut input, first_key, 0);
             assert!(input.automatic_target().is_none());
@@ -3631,10 +3646,10 @@ patterns = ['^\.тф']
     #[test]
     fn dictionary_does_not_boost_repeated_punctuation_in_the_alternative_layout() {
         let mut input = auto_input_with_patterns("");
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", "apple 1", 1.0),
-            ("ru", "", "жжение 1\nмир 9", 1.0),
-        ]);
+        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+            1.0,
+            [("us", "", "apple 1"), ("ru", "", "жжение 1\nмир 9")],
+        );
         for key in [
             KeyCode::KEY_SEMICOLON,
             KeyCode::KEY_SEMICOLON,
@@ -3654,10 +3669,8 @@ patterns = ['^\.тф']
     #[test]
     fn dictionary_first_space_cancels_a_prefix_only_request() {
         let mut input = auto_input_with_patterns("");
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", "apple 1", 5.0),
-            ("ru", "", "я 1", 5.0),
-        ]);
+        input.auto_switch.dictionaries =
+            crate::dictionary::test_dictionaries(5.0, [("us", "", "apple 1"), ("ru", "", "я 1")]);
         press(&mut input, KeyCode::KEY_A);
         assert!(input.pending.is_dictionary());
 
@@ -3668,10 +3681,8 @@ patterns = ['^\.тф']
     #[test]
     fn dictionary_backspace_after_first_space_restores_prefix_search() {
         let mut input = auto_input_with_patterns("");
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", "apple 1", 5.0),
-            ("ru", "", "я 1", 5.0),
-        ]);
+        input.auto_switch.dictionaries =
+            crate::dictionary::test_dictionaries(5.0, [("us", "", "apple 1"), ("ru", "", "я 1")]);
         for key in [KeyCode::KEY_A, KeyCode::KEY_SPACE, KeyCode::KEY_BACKSPACE] {
             press(&mut input, key);
             statistics_event(&mut input, key, 0);
@@ -3697,14 +3708,14 @@ patterns = ['^\.тф']
             input.pending.cancel();
             input.accept_layout(Some(layout("ru")), false);
             let settings = crate::config::from_contents(&format!(
-                "switch_key = 'KEY_PAUSE'\npattern_switch = true\n[[switch_rules]]\ntarget = 'gb'\npatterns = ['{pattern}']",
+                "hotkeys.switch_key = 'KEY_PAUSE'\ngeneral.pattern_switch = true\n[[switch_rules]]\ntarget = 'gb'\npatterns = ['{pattern}']",
             )).unwrap();
             input.auto_switch = AutoSwitch::compile(&settings, |name| Ok(layout(name))).unwrap();
             // A distinct synthetic regex target makes a replaced request observable.
-            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-                ("us", "", "a 1\napple 1", 5.0),
-                ("ru", "", "я 1", 5.0),
-            ]);
+            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+                5.0,
+                [("us", "", "a 1\napple 1"), ("ru", "", "я 1")],
+            );
             press(&mut input, KeyCode::KEY_LEFTSHIFT);
             press(&mut input, KeyCode::KEY_A);
             assert!(matches!(
@@ -3767,17 +3778,15 @@ patterns = ['^\.тф']
         ] {
             let mut input = auto_input();
             let settings = crate::config::from_contents(&format!(
-                "switch_key = 'KEY_PAUSE'\npattern_switch = {pattern_switch}\n\
+                "hotkeys.switch_key = 'KEY_PAUSE'\ngeneral.pattern_switch = {pattern_switch}\n\
                  [[switch_rules]]\ntarget = 'ru'\npatterns = ['{current_pattern}']\n\
                  [[switch_rules]]\ntarget = 'us'\npatterns = ['{forward_pattern}']",
             ))
             .unwrap();
-            input.settings.is_pattern_switch = settings.pattern_switch;
+            input.settings.is_pattern_switch = settings.general.pattern_switch;
             input.auto_switch = AutoSwitch::compile(&settings, |name| Ok(layout(name))).unwrap();
-            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-                ("us", "", "a 1", 5.0),
-                ("ru", "", "я 1", 5.0),
-            ]);
+            input.auto_switch.dictionaries =
+                crate::dictionary::test_dictionaries(5.0, [("us", "", "a 1"), ("ru", "", "я 1")]);
             press(&mut input, KeyCode::KEY_A);
             assert_eq!(
                 input.switch_request().map(|request| request.mode),
@@ -3805,9 +3814,10 @@ patterns = ['^\.тф']
         {
             let settings = crate::config::from_contents(&format!(
                 r#"
-switch_key = "KEY_PAUSE"
-pattern_switch = {is_pattern_switch}
-auto_switch = {is_auto_switch}
+hotkeys.switch_key = "KEY_PAUSE"
+general.pattern_switch = {is_pattern_switch}
+general.auto_switch = {is_auto_switch}
+heuristics.threshold = 5.0
 
 [[switch_rules]]
 target = "us"
@@ -3816,12 +3826,10 @@ patterns = ['^[ac]$']
 [[dict]]
 target = "us"
 file = {path:?}
-threshold = 5.0
 
 [[dict]]
 target = "ru"
 file = {path:?}
-threshold = 7.0
 "#,
             ))
             .unwrap();
@@ -4224,7 +4232,7 @@ threshold = 7.0
     fn toggles_cancel_only_the_pending_switch_of_the_disabled_kind() {
         let mut input = auto_input_with_patterns("'^c$'");
         input.auto_switch.dictionaries =
-            crate::dictionary::test_dictionaries([("us", "", "b 1", 1.0), ("ru", "", "я 1", 1.0)]);
+            crate::dictionary::test_dictionaries(1.0, [("us", "", "b 1"), ("ru", "", "я 1")]);
         let toggle = |input: &mut Input, setting| {
             let (reply, result) = std::sync::mpsc::channel();
             input
@@ -4271,10 +4279,13 @@ threshold = 7.0
     #[test]
     fn logs_dictionary_score_for_text_and_first_space() {
         let mut input = auto_input_with_patterns("");
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", "a 53\nap 1\nc 1\nd 45", 5.0),
-            ("ru", "", "ф 4\nфз 1\nи 1\nя 94", 7.0),
-        ]);
+        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+            5.0,
+            [
+                ("us", "", "a 53\nap 1\nc 1\nd 45"),
+                ("ru", "", "ф 4\nфз 1\nи 1\nя 94"),
+            ],
+        );
 
         for (key, expected) in [
             (KeyCode::KEY_A, Some(" +3.43 =  4.32 -  0.89")),
@@ -4306,10 +4317,10 @@ threshold = 7.0
             (0, 100, "+100.00 =  8.00 -  8.00 + 100"),
         ] {
             let mut input = auto_input_with_patterns("");
-            let mut dictionaries = crate::dictionary::test_dictionaries([
-                ("us", "", "a 1\nb 255", 200.0),
-                ("ru", "", "ф 1\nи 255", 200.0),
-            ]);
+            let mut dictionaries = crate::dictionary::test_dictionaries(
+                200.0,
+                [("us", "", "a 1\nb 255"), ("ru", "", "ф 1\nи 255")],
+            );
             for _ in 0..learned_current {
                 dictionaries.learned.increment("ru", "ф").unwrap();
             }
@@ -4334,10 +4345,10 @@ threshold = 7.0
         ] {
             let mut input = auto_input_with_patterns("");
             input.accept_layout(Some(layout("us")), false);
-            let mut dictionaries = crate::dictionary::test_dictionaries([
-                ("us", "", ";git 1\nz 4095", 4.0),
-                ("ru", "", "жпше 1\nя 127", 4.0),
-            ]);
+            let mut dictionaries = crate::dictionary::test_dictionaries(
+                4.0,
+                [("us", "", ";git 1\nz 4095"), ("ru", "", "жпше 1\nя 127")],
+            );
             for _ in 0..count {
                 dictionaries.learned.increment("us", "git").unwrap();
             }
@@ -4358,10 +4369,13 @@ threshold = 7.0
 
         let mut input = auto_input_with_patterns("");
         input.accept_layout(Some(layout("ru")), false);
-        let mut dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", "a 63\nb 1\nz 64", 4.0),
-            ("ru", "", "ф 255\nфю 255\nфюи 1\nя 1", 4.0),
-        ]);
+        let mut dictionaries = crate::dictionary::test_dictionaries(
+            4.0,
+            [
+                ("us", "", "a 63\nb 1\nz 64"),
+                ("ru", "", "ф 255\nфю 255\nфюи 1\nя 1"),
+            ],
+        );
         dictionaries.learned.increment("ru", "фюи").unwrap();
         dictionaries.learned.increment("us", "b").unwrap();
         dictionaries.learned.increment("us", "b").unwrap();
@@ -4384,7 +4398,7 @@ threshold = 7.0
         );
 
         input.auto_switch.dictionaries =
-            crate::dictionary::test_dictionaries([("us", "", "a 1", 5.0), ("ru", "", "ф 1", 7.0)]);
+            crate::dictionary::test_dictionaries(5.0, [("us", "", "a 1"), ("ru", "", "ф 1")]);
         input.accept_layout(Some(layout("de")), false);
         for (level, expected) in [
             (LevelFilter::Off, None),
@@ -4402,10 +4416,8 @@ threshold = 7.0
     #[test]
     fn dictionary_backspace_restores_missing_prefix_and_previous_word() {
         let mut input = auto_input_with_patterns("");
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "", "cats 7", 5.0),
-            ("ru", "", "я 1", 5.0),
-        ]);
+        input.auto_switch.dictionaries =
+            crate::dictionary::test_dictionaries(5.0, [("us", "", "cats 7"), ("ru", "", "я 1")]);
         let keypress = |input: &mut Input, key| {
             press(input, key);
             statistics_event(input, key, 0);
@@ -4450,7 +4462,7 @@ threshold = 7.0
     fn dictionary_and_regex_share_priority_and_correction_block() {
         let mut input = auto_input_with_patterns("'^a$'");
         input.auto_switch.dictionaries =
-            crate::dictionary::test_dictionaries([("us", "", "ab 2", 5.0), ("ru", "", "я 2", 5.0)]);
+            crate::dictionary::test_dictionaries(5.0, [("us", "", "ab 2"), ("ru", "", "я 2")]);
         press(&mut input, KeyCode::KEY_A);
         assert_eq!(input.automatic_target().unwrap().name(), "us");
         assert!(!input.pending.is_dictionary());
@@ -4460,7 +4472,7 @@ threshold = 7.0
 
         input.reset_history();
         input.auto_switch.dictionaries =
-            crate::dictionary::test_dictionaries([("ru", "", "с 1", 5.0), ("us", "", "a 1", 5.0)]);
+            crate::dictionary::test_dictionaries(5.0, [("ru", "", "с 1"), ("us", "", "a 1")]);
         press(&mut input, KeyCode::KEY_C);
         assert!(input.pending.is_dictionary());
         input.begin_correction(1, Some(layout("ru")));
@@ -4477,10 +4489,10 @@ threshold = 7.0
             Some(Arc::new(crate::layout::Layout::new("us", "intl", "", ""))),
             false,
         );
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("ru", "", "фа 1\nфэ 1", 5.0),
-            ("us", "intl", "b 1", 5.0),
-        ]);
+        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+            5.0,
+            [("ru", "", "фа 1\nфэ 1"), ("us", "intl", "b 1")],
+        );
         press(&mut input, KeyCode::KEY_A);
         assert!(input.pending.is_dictionary());
         sender.send(InputEventMessage::Keyboard(
@@ -4501,10 +4513,10 @@ threshold = 7.0
     #[test]
     fn dictionary_conversion_failure_survives_until_the_stroke_is_removed() {
         let mut input = auto_input_with_patterns("");
-        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries([
-            ("us", "intl", "apple 1", 5.0),
-            ("ru", "", "я 1", 5.0),
-        ]);
+        input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+            5.0,
+            [("us", "intl", "apple 1"), ("ru", "", "я 1")],
+        );
         press(&mut input, KeyCode::KEY_A);
         assert!(input.pending.is_dictionary());
         press(&mut input, KeyCode::KEY_APOSTROPHE);
