@@ -59,7 +59,7 @@ pub fn to_text<'a>(
     #[cfg(test)]
     CONVERSIONS.with(|count| count.set(count.get() + 1));
     strokes_text(layout, strokes).inspect_err(|error| {
-        log::error!("true-switcher: text conversion: {error}; layout={layout:?}");
+        log::error!("ergo-switcher: text conversion: {error}; layout={layout:?}");
     })
 }
 

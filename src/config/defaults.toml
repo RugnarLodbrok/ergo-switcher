@@ -1,6 +1,6 @@
-# True Switcher configuration
+# Ergo Switcher configuration
 # After editing this file, select Reload in the tray menu.
-# Find it in $XDG_CONFIG_HOME/true-switcher, which defaults to ~/.config/true-switcher.
+# Find it in $XDG_CONFIG_HOME/ergo-switcher, which defaults to ~/.config/ergo-switcher.
 
 [general]
 

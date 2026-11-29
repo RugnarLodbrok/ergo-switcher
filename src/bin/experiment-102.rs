@@ -11,7 +11,7 @@ use evdev::{
     raw_stream::RawDevice, uinput::VirtualDevice,
 };
 
-const DEVICE_NAME: &str = "true-switcher-experiment-102";
+const DEVICE_NAME: &str = "ergo-switcher-experiment-102";
 const LOG_PREFIX: &str = "experiment-102";
 const LOG_DATE_FORMAT: &str = "+%Y-%m-%d_%H-%M-%S.%NZ";
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -135,9 +135,9 @@ fn open_keyboards(log: &mut Log) -> io::Result<Vec<Keyboard>> {
             device.name(),
             Some(
                 DEVICE_NAME
-                    | "true-switcher-experiment-101"
-                    | "true-switcher-keyboard"
-                    | "true-switcher-modifier-experiment"
+                    | "ergo-switcher-experiment-101"
+                    | "ergo-switcher-keyboard"
+                    | "ergo-switcher-modifier-experiment"
             )
         ) {
             continue;

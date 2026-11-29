@@ -106,7 +106,7 @@ fn caches_keymaps_by_all_parameters_per_thread_and_retries_failures() {
         assert_eq!(COMPILATIONS.with(|count| count.get()), layouts.len());
         assert_eq!(KEYMAPS.with(|maps| maps.borrow().len()), layouts.len());
 
-        let invalid = Layout::new("us", "true-switcher-nonexistent-variant", "", "");
+        let invalid = Layout::new("us", "ergo-switcher-nonexistent-variant", "", "");
         for _ in 0..2 {
             assert_eq!(
                 invalid.to_text(&strokes()),
@@ -148,7 +148,7 @@ fn identifies_each_invalid_parameter_before_calling_xkb() {
 
 #[test]
 fn distinguishes_compilation_empty_text_and_control_character_errors() {
-    let invalid = Layout::new("us", "true-switcher-nonexistent-variant", "", "");
+    let invalid = Layout::new("us", "ergo-switcher-nonexistent-variant", "", "");
     assert_eq!(
         invalid.to_text(&strokes()),
         Err(ConversionError::KeymapCompilationFailed)
@@ -237,7 +237,7 @@ fn logs_errors_once_when_propagated_through_layout_and_word() {
     for (layout, key, context) in [
         (Layout::new("us", "", "", "\0"), KeyCode::KEY_A, "options"),
         (
-            Layout::new("us", "true-switcher-nonexistent-variant", "", ""),
+            Layout::new("us", "ergo-switcher-nonexistent-variant", "", ""),
             KeyCode::KEY_A,
             "compilation",
         ),

@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 
 use crate::{layout::Layout, switcher::SwitchMode, word::Word};
 
-const DATABASE_PATH: &str = "true-switcher/statistics.sqlite3";
+const DATABASE_PATH: &str = "ergo-switcher/statistics.sqlite3";
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS switches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp INTEGER NOT NULL,
@@ -68,7 +68,7 @@ impl Statistics {
             .name("statistics".into())
             .spawn(move || write_records(receiver, writer))
         {
-            log::error!("true-switcher: cannot start statistics thread: {error}");
+            log::error!("ergo-switcher: cannot start statistics thread: {error}");
         }
         Self { sender }
     }
@@ -113,7 +113,7 @@ impl Statistics {
 
     fn send(&self, record: PendingRecord) {
         if let Err(error) = self.sender.send(record) {
-            log::error!("true-switcher: statistics queue: {error}");
+            log::error!("ergo-switcher: statistics queue: {error}");
         }
     }
 }
@@ -127,7 +127,7 @@ fn write_records(
             continue;
         };
         if let Err(error) = writer(&record) {
-            log::error!("true-switcher: statistics database: {error}");
+            log::error!("ergo-switcher: statistics database: {error}");
         }
     }
 }
@@ -162,7 +162,7 @@ fn make_record(
         .ok()
         .and_then(|duration| duration.as_secs().try_into().ok());
     let Some(timestamp) = timestamp else {
-        log::warn!("true-switcher: skipping statistics: invalid timestamp");
+        log::warn!("ergo-switcher: skipping statistics: invalid timestamp");
         return None;
     };
     Some(SwitchRecord {

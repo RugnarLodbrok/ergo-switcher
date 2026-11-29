@@ -1,9 +1,9 @@
 [package]
-name = "true-switcher"
+name = "ergo-switcher"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
-default-run = "true-switcher"
+default-run = "ergo-switcher"
 
 [dependencies]
 clap = "4.6"

@@ -443,6 +443,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "ergo-switcher"
+version = "0.2.0"
+dependencies = [
+ "clap",
+ "env_logger",
+ "evdev",
+ "libpulse-binding",
+ "libpulse-simple-binding",
+ "log",
+ "nix 0.29.0",
+ "regex",
+ "regex-syntax",
+ "rusqlite",
+ "rustline",
+ "serde",
+ "tempfile",
+ "toml",
+ "toml_edit",
+ "ureq",
+ "xkbcommon",
+ "zbus",
+]
+
+[[package]]
 name = "errno"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1511,30 +1535,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
-]
-
-[[package]]
-name = "true-switcher"
-version = "0.2.0"
-dependencies = [
- "clap",
- "env_logger",
- "evdev",
- "libpulse-binding",
- "libpulse-simple-binding",
- "log",
- "nix 0.29.0",
- "regex",
- "regex-syntax",
- "rusqlite",
- "rustline",
- "serde",
- "tempfile",
- "toml",
- "toml_edit",
- "ureq",
- "xkbcommon",
- "zbus",
 ]
 
 [[package]]

@@ -9,8 +9,8 @@ use evdev::{
 use crate::key_codes::{is_text_key, text_keys};
 use crate::word::{Stroke, Word};
 
-const DEVICE_PHYS: &std::ffi::CStr = c"true-switcher/keyboard";
-const DEVICE_NAME: &str = "true-switcher-keyboard";
+const DEVICE_PHYS: &std::ffi::CStr = c"ergo-switcher/keyboard";
+const DEVICE_NAME: &str = "ergo-switcher-keyboard";
 // Set to false to manually restore one emit call per key event.
 const IS_BATCH_OUTPUT_ENABLED: bool = true;
 
@@ -27,7 +27,7 @@ fn keyboard_builder() -> io::Result<VirtualDeviceBuilder<'static>> {
         Ok(builder) => Ok(builder),
         Err(error) => {
             log::warn!(
-                "true-switcher: cannot set uinput physical_path: {error}; \
+                "ergo-switcher: cannot set uinput physical_path: {error}; \
                  falling back to name {DEVICE_NAME}"
             );
             // `with_phys` consumes the builder; its failure closes that descriptor.
@@ -391,25 +391,25 @@ mod tests {
 
     #[test]
     fn own_keyboard_is_identified_without_excluding_other_virtual_keyboards() {
-        assert!(is_own_keyboard(Some("true-switcher/keyboard"), None));
-        assert!(is_own_keyboard(None, Some("true-switcher-keyboard")));
+        assert!(is_own_keyboard(Some("ergo-switcher/keyboard"), None));
+        assert!(is_own_keyboard(None, Some("ergo-switcher-keyboard")));
         assert!(is_own_keyboard(
-            Some("true-switcher/keyboard"),
-            Some("true-switcher-keyboard")
+            Some("ergo-switcher/keyboard"),
+            Some("ergo-switcher-keyboard")
         ));
         assert!(is_own_keyboard(
             Some("other/keyboard"),
-            Some("true-switcher-keyboard")
+            Some("ergo-switcher-keyboard")
         ));
         assert!(!is_own_keyboard(
             Some("other/keyboard"),
             Some("other-keyboard")
         ));
         assert!(!is_own_keyboard(None, None));
-        assert!(!is_own_keyboard(None, Some("true-switcher-keyboard-extra")));
+        assert!(!is_own_keyboard(None, Some("ergo-switcher-keyboard-extra")));
         assert!(!is_own_keyboard(
             None,
-            Some("prefix-true-switcher-keyboard")
+            Some("prefix-ergo-switcher-keyboard")
         ));
     }
 

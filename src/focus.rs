@@ -3,8 +3,8 @@ use std::io;
 
 use zbus::blocking::Connection;
 
-const BUS_NAME: &str = "org.true_switcher";
-const OBJECT_PATH: &str = "/org/true_switcher";
+const BUS_NAME: &str = "org.ergo_switcher";
+const OBJECT_PATH: &str = "/org/ergo_switcher";
 
 pub struct FocusService {
     _connection: Connection,
@@ -31,7 +31,7 @@ struct FocusChanged {
     sender: InputEventSender,
 }
 
-#[zbus::interface(name = "org.true_switcher.Focus")]
+#[zbus::interface(name = "org.ergo_switcher.Focus")]
 impl FocusChanged {
     #[zbus(name = "FocusChanged")]
     fn focus_changed(&self) {

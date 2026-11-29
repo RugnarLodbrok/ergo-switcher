@@ -38,7 +38,7 @@ pub(crate) fn initialize(is_systemd_requested: bool) {
                 .and_then(|builder| builder.method_timeout(ENVIRONMENT_TIMEOUT).build())
                 .and_then(|connection| systemd_environment(&connection));
             let environment = environment.unwrap_or_else(|error| {
-                log::warn!("true-switcher: cannot read the user systemd environment: {error}");
+                log::warn!("ergo-switcher: cannot read the user systemd environment: {error}");
                 Vec::new()
             });
             Directories::from_systemd(home.as_deref(), &environment)

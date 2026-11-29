@@ -4049,7 +4049,7 @@ patterns = ['^\.тф']
     #[test]
     fn pattern_and_dictionary_switch_flags_are_independent() {
         let path = std::env::temp_dir().join(format!(
-            "true-switcher-switch-flags-{}.txt",
+            "ergo-switcher-switch-flags-{}.txt",
             std::process::id(),
         ));
         std::fs::write(&path, "a 1\nb 1\nя 1\n").unwrap();

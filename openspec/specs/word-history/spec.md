@@ -8,7 +8,7 @@
 
 ### Requirement: История слова
 
-True Switcher SHALL сохранять физические клавиши, Shift, раскладку и завершающие пробелы для коррекции. Нажатия `KEY_KPSLASH`, `KEY_KPASTERISK`, `KEY_KPMINUS`, `KEY_KPPLUS`, `KEY_KPEQUAL`, `KEY_KPPLUSMINUS`, `KEY_KPCOMMA`, `KEY_KPJPCOMMA`, `KEY_KPLEFTPAREN` и `KEY_KPRIGHTPAREN` SHALL сохраняться в истории при обоих состояниях Num Lock. К ним SHALL применяться правила границ слов по strong punctuation. `KEY_KP0`–`KEY_KP9` и `KEY_KPDOT` SHALL оставаться за пределами истории слова.
+Ergo Switcher SHALL сохранять физические клавиши, Shift, раскладку и завершающие пробелы для коррекции. Нажатия `KEY_KPSLASH`, `KEY_KPASTERISK`, `KEY_KPMINUS`, `KEY_KPPLUS`, `KEY_KPEQUAL`, `KEY_KPPLUSMINUS`, `KEY_KPCOMMA`, `KEY_KPJPCOMMA`, `KEY_KPLEFTPAREN` и `KEY_KPRIGHTPAREN` SHALL сохраняться в истории при обоих состояниях Num Lock. К ним SHALL применяться правила границ слов по strong punctuation. `KEY_KP0`–`KEY_KP9` и `KEY_KPDOT` SHALL оставаться за пределами истории слова.
 
 #### Scenario: История слова
 
@@ -28,7 +28,7 @@ True Switcher SHALL сохранять физические клавиши, Shif
 
 ### Requirement: Редактирование истории
 
-True Switcher SHALL учитывать Backspace при выборе последнего слова.
+Ergo Switcher SHALL учитывать Backspace при выборе последнего слова.
 
 #### Scenario: Редактирование истории
 
@@ -42,7 +42,7 @@ True Switcher SHALL учитывать Backspace при выборе после�
 
 ### Requirement: Потеря контекста
 
-True Switcher SHALL сбрасывать историю при навигации, Delete, сочетании с Ctrl/Alt/Meta, клике, тапе или сигнале смены фокуса.
+Ergo Switcher SHALL сбрасывать историю при навигации, Delete, сочетании с Ctrl/Alt/Meta, клике, тапе или сигнале смены фокуса.
 
 #### Scenario: Потеря контекста
 
@@ -51,7 +51,7 @@ True Switcher SHALL сбрасывать историю при навигаци�
 
 ### Requirement: Удержание
 
-True Switcher SHALL отменять коррекцию и сбрасывать историю при повторе или удержании клавиши дольше 300 мс за исключением Shift.
+Ergo Switcher SHALL отменять коррекцию и сбрасывать историю при повторе или удержании клавиши дольше 300 мс за исключением Shift.
 
 #### Scenario: Удержание
 
@@ -60,7 +60,7 @@ True Switcher SHALL отменять коррекцию и сбрасывать 
 
 ### Requirement: Границы слов по strong punctuation
 
-True Switcher SHALL определять `strong pnt` по одному и тому же `Stroke` во всех активных раскладках. Если результат в каждой раскладке соответствует `punctuation`, первый такой знак после нажатия вне `strong pnt` SHALL завершать слово. Вся серия SHALL принадлежать предыдущему слову. В начале слова такая серия SHALL принадлежать следующему тексту.
+Ergo Switcher SHALL определять `strong pnt` по одному и тому же `Stroke` во всех активных раскладках. Если результат в каждой раскладке соответствует `punctuation`, первый такой знак после нажатия вне `strong pnt` SHALL завершать слово. Вся серия SHALL принадлежать предыдущему слову. В начале слова такая серия SHALL принадлежать следующему тексту.
 
 #### Scenario: Разные знаки на том же нажатии
 

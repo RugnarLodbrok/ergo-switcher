@@ -19,8 +19,8 @@ use icons::{Icon, IconCache};
 use zbus::blocking::{Connection, Proxy, fdo::DBusProxy};
 use zbus::zvariant::{ObjectPath, OwnedValue};
 
-const APP_ID: &str = "true-switcher";
-const APP_TITLE: &str = "True Switcher";
+const APP_ID: &str = "ergo-switcher";
+const APP_TITLE: &str = "Ergo Switcher";
 const ITEM_INTERFACE: &str = "org.kde.StatusNotifierItem";
 const ITEM_PATH: &str = "/StatusNotifierItem";
 const MENU_PATH: &str = "/MenuBar";
@@ -183,7 +183,7 @@ fn maintain(menu: menu::Menu, mut warning: Option<&str>, events: mpsc::Receiver<
         match maintain_connection(&mut delay, &menu, &mut warning, &events) {
             Ok(()) => return,
             Err(error) => {
-                log::warn!("true-switcher: tray registration: {error}");
+                log::warn!("ergo-switcher: tray registration: {error}");
                 thread::sleep(delay);
                 delay = (delay * 2).min(MAX_RETRY_DELAY);
             }
@@ -219,7 +219,7 @@ fn run_connection(
     let portal = menu.tray_events().and_then(|events| {
         portal::Subscription::start(connection, events)
             .inspect_err(|error| {
-                log::warn!("true-switcher: cannot subscribe to the Settings portal: {error}")
+                log::warn!("ergo-switcher: cannot subscribe to the Settings portal: {error}")
             })
             .ok()
     });
@@ -270,7 +270,7 @@ fn maintain_registration(
                     return Err(error);
                 }
                 Err(error) => {
-                    log::warn!("true-switcher: tray registration: {error}");
+                    log::warn!("ergo-switcher: tray registration: {error}");
                     *delay = (*delay * 2).min(MAX_RETRY_DELAY);
                 }
             }
@@ -278,22 +278,22 @@ fn maintain_registration(
         match events.recv_timeout(next_registration.saturating_duration_since(Instant::now())) {
             Ok(TrayEvent::ManualPauseChanged) => {
                 if let Err(error) = menu::Menu::publish_manual_pause(connection) {
-                    log::warn!("true-switcher: cannot update manual pause in the tray: {error}");
+                    log::warn!("ergo-switcher: cannot update manual pause in the tray: {error}");
                 }
             }
             Ok(TrayEvent::RecordHotkey(field, at)) => {
                 if let Err(error) = editor.start(RecordingRequest::new(field, at)) {
-                    log::warn!("true-switcher: cannot start recording a hotkey: {error}");
+                    log::warn!("ergo-switcher: cannot start recording a hotkey: {error}");
                 }
             }
             Ok(TrayEvent::HotkeyUpdate(request, update)) => {
                 if let Err(error) = editor.update(request, update) {
-                    log::warn!("true-switcher: cannot update hotkey notification: {error}");
+                    log::warn!("ergo-switcher: cannot update hotkey notification: {error}");
                 }
             }
             Ok(TrayEvent::KeyboardMonitoringFailed) => {
                 if let Err(error) = notify_keyboard_monitoring_failure(connection) {
-                    log::warn!("true-switcher: cannot show keyboard monitoring failure: {error}");
+                    log::warn!("ergo-switcher: cannot show keyboard monitoring failure: {error}");
                 }
             }
             Ok(TrayEvent::RecordingNotificationClosed(request, id)) => {
@@ -304,7 +304,7 @@ fn maintain_registration(
                     && let Some(icon) = portal::icon_for_signal(connection, &signal)
                     && let Err(error) = publish_icon(connection, icon)
                 {
-                    log::warn!("true-switcher: cannot update the tray icon: {error}");
+                    log::warn!("ergo-switcher: cannot update the tray icon: {error}");
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -332,7 +332,7 @@ fn send_startup_warning(connection: &Connection, warning: &mut Option<&str>) {
     if let Some(warning) = warning.take()
         && let Err(error) = notify(connection, "Dictionary auto-switch disabled", warning)
     {
-        log::warn!("true-switcher: cannot send startup notification: {error}");
+        log::warn!("ergo-switcher: cannot send startup notification: {error}");
     }
 }
 
@@ -361,7 +361,7 @@ fn notify(connection: &Connection, summary: &str, body: &str) -> zbus::Result<()
 fn notify_keyboard_monitoring_failure(connection: &Connection) -> zbus::Result<()> {
     notify(
         connection,
-        "True Switcher",
+        "Ergo Switcher",
         "Could not resume keyboard monitoring",
     )
 }

@@ -200,7 +200,7 @@ mod tests {
     fn reuses_successes_and_errors_only_within_one_target_call() {
         let bad = Arc::new(Layout::new(
             "us",
-            "invalid-variant-for-true-switcher",
+            "invalid-variant-for-ergo-switcher",
             "",
             "",
         ));

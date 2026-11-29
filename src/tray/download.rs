@@ -158,7 +158,7 @@ impl Notification<'_> {
     fn show(&mut self, summary: &str, message: &str) {
         match super::notify_replacing(self.connection, self.id, summary, message) {
             Ok(id) => self.id = id,
-            Err(error) => log::warn!("true-switcher: cannot send download notification: {error}"),
+            Err(error) => log::warn!("ergo-switcher: cannot send download notification: {error}"),
         }
         self.last_update = Some(Instant::now());
     }
@@ -200,16 +200,16 @@ pub(super) fn run(
         notification.progress(event)
     }) {
         Ok(()) => {
-            notification.show("Dictionaries saved", "Reloading True Switcher");
+            notification.show("Dictionaries saved", "Reloading Ergo Switcher");
             if let Err(error) = reload() {
                 let message =
-                    format!("Dictionaries were saved. Cannot restart True Switcher: {error}");
-                log::warn!("true-switcher: {message}");
+                    format!("Dictionaries were saved. Cannot restart Ergo Switcher: {error}");
+                log::warn!("ergo-switcher: {message}");
                 notification.show("Reload failed", &message);
             }
         }
         Err(error) => {
-            log::warn!("true-switcher: dictionary download: {error}");
+            log::warn!("ergo-switcher: dictionary download: {error}");
             notification.show("Dictionary download failed", &error.to_string());
         }
     }

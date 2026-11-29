@@ -127,7 +127,7 @@ impl RuntimeMenu {
                 Ok(..=DICTIONARY_COUNT) => AutoSwitchAvailability::Available,
                 Ok(_) => AutoSwitchAvailability::TooManyLayouts,
                 Err(error) => {
-                    log::warn!("true-switcher: cannot check KDE layouts: {error}");
+                    log::warn!("ergo-switcher: cannot check KDE layouts: {error}");
                     AutoSwitchAvailability::UnknownLayoutCount
                 }
             }
@@ -283,7 +283,7 @@ impl RuntimeMenu {
 }
 
 fn log_save_error(error: io::Error) {
-    log::error!("true-switcher: cannot save configuration: {error}");
+    log::error!("ergo-switcher: cannot save configuration: {error}");
 }
 
 pub(super) fn separator_properties() -> Properties {
@@ -448,7 +448,7 @@ impl Menu {
             updates.push((MANUAL_PAUSE_ID, runtime.manual_pause_properties()));
         }
         if let Err(error) = publish_properties(connection, updates) {
-            log::warn!("true-switcher: cannot update hotkey menu: {error}");
+            log::warn!("ergo-switcher: cannot update hotkey menu: {error}");
         }
         is_saved
     }
@@ -596,7 +596,7 @@ impl Menu {
                     .name("tray-open".into())
                     .spawn(move || {
                         if let Err(error) = target.open(&connection) {
-                            log::warn!("true-switcher: cannot open dictionary source: {error}");
+                            log::warn!("ergo-switcher: cannot open dictionary source: {error}");
                             let _ = super::notify(
                                 &connection,
                                 "Cannot open dictionary source",
@@ -642,8 +642,8 @@ impl Menu {
             .name(format!("tray-{verb}"))
             .spawn(move || {
                 if let Err(error) = action() {
-                    let body = format!("Cannot {verb} True Switcher: {error}");
-                    log::warn!("true-switcher: {body}");
+                    let body = format!("Cannot {verb} Ergo Switcher: {error}");
+                    log::warn!("ergo-switcher: {body}");
                     let _ = super::notify(&connection.into(), title, &body);
                 }
             })

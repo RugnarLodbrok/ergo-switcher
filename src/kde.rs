@@ -42,7 +42,7 @@ impl LayoutTracker {
                 loop {
                     let result = track(&worker, &mut || {
                         if last_warning.take().is_some() {
-                            log::info!("true-switcher: layout tracking restored");
+                            log::info!("ergo-switcher: layout tracking restored");
                         }
                     });
                     if let Err(error) = result {
@@ -50,7 +50,7 @@ impl LayoutTracker {
                         if last_warning
                             .is_none_or(|last| now.duration_since(last) >= WARNING_INTERVAL)
                         {
-                            log::warn!("true-switcher: layout tracking: {error}");
+                            log::warn!("ergo-switcher: layout tracking: {error}");
                             last_warning = Some(now);
                         }
                     }
@@ -58,7 +58,7 @@ impl LayoutTracker {
                 }
             })
         {
-            log::error!("true-switcher: cannot start layout tracking: {error}");
+            log::error!("ergo-switcher: cannot start layout tracking: {error}");
         }
         tracker
     }

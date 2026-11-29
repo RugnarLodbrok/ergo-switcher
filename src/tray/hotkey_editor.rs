@@ -65,7 +65,7 @@ impl<'a> HotkeyEditor<'a> {
             if !self.connection.is_closed()
                 && let Err(error) = notification.close()
             {
-                log::warn!("true-switcher: cannot close hotkey notification: {error}");
+                log::warn!("ergo-switcher: cannot close hotkey notification: {error}");
             }
         }
     }

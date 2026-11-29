@@ -8,7 +8,7 @@ mod session_bus;
 use session_bus::SessionBus;
 
 fn launch(bus: &SessionBus, home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_true-switcher"))
+    Command::new(env!("CARGO_BIN_EXE_ergo-switcher"))
         .args(args)
         .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
         .env("HOME", home)
@@ -29,13 +29,13 @@ impl UserManager {
 }
 
 fn invalid_config(base: &Path) {
-    let directory = base.join("true-switcher");
+    let directory = base.join("ergo-switcher");
     fs::create_dir_all(&directory).unwrap();
     fs::write(directory.join("config.toml"), "invalid TOML").unwrap();
 }
 
 fn assert_error_tray_paths(output: Output, config: &Path, cache: &Path) {
-    let config = config.join("true-switcher");
+    let config = config.join("ergo-switcher");
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
@@ -45,7 +45,7 @@ fn assert_error_tray_paths(output: Output, config: &Path, cache: &Path) {
     assert!(config.join("dict-sources.toml").is_file());
     assert!(config.join("sounds.toml").is_file());
     for name in ["e_light.svg", "e_dark.svg", "e_red.svg"] {
-        assert!(cache.join("true-switcher/icons").join(name).is_file());
+        assert!(cache.join("ergo-switcher/icons").join(name).is_file());
     }
 }
 
@@ -96,13 +96,13 @@ fn service_restarts_with_manager_paths_and_leaves_old_files_in_place() {
 
     for config in [&fallback_config, &process_config, &manager_config] {
         assert_eq!(
-            fs::read_to_string(config.join("true-switcher/config.toml")).unwrap(),
+            fs::read_to_string(config.join("ergo-switcher/config.toml")).unwrap(),
             "invalid TOML"
         );
     }
     assert!(
         process_cache
-            .join("true-switcher/icons/e_red.svg")
+            .join("ergo-switcher/icons/e_red.svg")
             .is_file()
     );
 }

@@ -10,7 +10,7 @@ impl TestDirectory {
     fn new() -> Self {
         loop {
             let path = env::temp_dir().join(format!(
-                "true-switcher-qdbus-{}-{}",
+                "ergo-switcher-qdbus-{}-{}",
                 std::process::id(),
                 NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
             ));

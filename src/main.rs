@@ -40,7 +40,7 @@ fn run() -> io::Result<ShutdownReason> {
     let (mut config, config_file, auto_switch, sound) = match prepare_configuration() {
         Ok(prepared) => prepared,
         Err(error) => {
-            log::error!("true-switcher: {error}");
+            log::error!("ergo-switcher: {error}");
             return tray::Tray::run_error(error, sender, events);
         }
     };
@@ -48,7 +48,7 @@ fn run() -> io::Result<ShutdownReason> {
     let is_dictionary_pair_loaded = auto_switch.dictionaries.is_pair_loaded();
     let warning = disable_autoswitch_without_pair(&mut config, is_dictionary_pair_loaded);
     if let Some(warning) = warning {
-        log::warn!("true-switcher: {warning}");
+        log::warn!("ergo-switcher: {warning}");
     }
     log::set_max_level(config.general.log_level);
     let tray_events = tray::Tray::start(
@@ -146,7 +146,7 @@ fn main() -> ExitCode {
         }
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
-            log::error!("true-switcher: {error}");
+            log::error!("ergo-switcher: {error}");
             ExitCode::FAILURE
         }
     }

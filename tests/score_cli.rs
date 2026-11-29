@@ -55,11 +55,11 @@ file = 'ru.txt'
     }
 
     fn config_dir(&self) -> PathBuf {
-        self.home.path().join(".config/true-switcher")
+        self.home.path().join(".config/ergo-switcher")
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_true-switcher"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ergo-switcher"));
         command
             .arg("score")
             .env("HOME", self.home.path())
@@ -78,7 +78,7 @@ fn prints_english_help_without_configuration() {
         assert!(output.stderr.is_empty());
         let help = String::from_utf8(output.stdout).unwrap();
         for expected in [
-            "Usage: true-switcher score [OPTIONS]",
+            "Usage: ergo-switcher score [OPTIONS]",
             "-l, --learned-rules",
             "--threshold <NUMBER>",
             "-p, --punctuation-split-scoring <BOOL>",
@@ -141,7 +141,7 @@ fn loads_application_and_kde_configuration_from_the_selected_xdg_directory() {
     let selected = fixture.home.path().join("other-config");
     let original = fixture.config_dir();
     fs::create_dir_all(&selected).unwrap();
-    fs::rename(&original, selected.join("true-switcher")).unwrap();
+    fs::rename(&original, selected.join("ergo-switcher")).unwrap();
     fs::rename(original.with_file_name("kxkbrc"), selected.join("kxkbrc")).unwrap();
 
     fs::create_dir_all(&original).unwrap();

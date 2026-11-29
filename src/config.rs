@@ -8,7 +8,7 @@ use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike,
 
 use crate::hotkeys::{Hotkey, HotkeyField, Hotkeys, Modifiers};
 
-const CONFIG_DIRECTORY: &str = "true-switcher";
+const CONFIG_DIRECTORY: &str = "ergo-switcher";
 const CONFIG_FILE: &str = "config.toml";
 pub(crate) const DICT_SOURCES_FILE: &str = "dict-sources.toml";
 pub(crate) const DEFAULT_CONFIG: &str = include_str!("config/defaults.toml");

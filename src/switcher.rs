@@ -331,7 +331,7 @@ fn record_switch(
             Some(target)
         }
         Err(error) => {
-            log::warn!("true-switcher: skipping statistics: {error}");
+            log::warn!("ergo-switcher: skipping statistics: {error}");
             None
         }
     }

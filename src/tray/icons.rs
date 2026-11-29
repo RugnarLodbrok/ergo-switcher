@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const DIRECTORY: &str = "true-switcher/icons";
+const DIRECTORY: &str = "ergo-switcher/icons";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Icon {
@@ -40,7 +40,7 @@ impl IconCache {
             Some(base) => Self::in_directory(base),
             None => {
                 log::warn!(
-                    "true-switcher: cannot find the icon cache: XDG_CACHE_HOME and HOME have no absolute path"
+                    "ergo-switcher: cannot find the icon cache: XDG_CACHE_HOME and HOME have no absolute path"
                 );
                 Self::default()
             }
@@ -54,13 +54,13 @@ impl IconCache {
                 for (icon, bytes) in EMBEDDED {
                     let path = icon.file(&directory);
                     if let Err(error) = refresh(&directory, &path, bytes) {
-                        log::warn!("true-switcher: cannot cache {}: {error}", path.display());
+                        log::warn!("ergo-switcher: cannot cache {}: {error}", path.display());
                     }
                 }
             }
             Err(error) => {
                 log::warn!(
-                    "true-switcher: cannot create {}: {error}",
+                    "ergo-switcher: cannot create {}: {error}",
                     directory.display()
                 );
             }

@@ -2,7 +2,7 @@
 
 ### Requirement: Защита при dead key
 
-True Switcher SHALL учитывать композицию dead_acute при ручной и автоматической коррекции, сохраняя защиту для неподдержанных dead keys.
+Ergo Switcher SHALL учитывать композицию dead_acute при ручной и автоматической коррекции, сохраняя защиту для неподдержанных dead keys.
 
 #### Scenario: Защита при dead key
 

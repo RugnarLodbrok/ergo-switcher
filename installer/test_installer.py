@@ -87,7 +87,7 @@ class TrayInstallationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            release = root / 'target/release/true-switcher'
+            release = root / 'target/release/ergo-switcher'
             release.parent.mkdir(parents=True)
             release.touch(mode=0o755)
             with patch.object(installer, 'ROOT', root), \
@@ -115,7 +115,7 @@ class TrayInstallationTests(unittest.TestCase):
                 patch.object(installer, '_instructions'), \
                 patch('builtins.print'):
             installer._install()
-            self.assertFalse((Path(home) / '.config/true-switcher').exists())
+            self.assertFalse((Path(home) / '.config/ergo-switcher').exists())
         self.assertEqual(systemctl.call_args_list[-5:], [
             call('enable', installer.USER_NAME, user=True),
             call('is-enabled', installer.USER_NAME, user=True),
@@ -152,9 +152,9 @@ class TrayInstallationTests(unittest.TestCase):
             state = root / 'state'
             legacy_icons = tuple(root / icon.name for icon in installer.LEGACY_ICONS)
             user_files = (
-                config / 'true-switcher/config.toml',
-                cache / 'true-switcher/icons/e_light.svg',
-                state / 'true-switcher/statistics.sqlite3',
+                config / 'ergo-switcher/config.toml',
+                cache / 'ergo-switcher/icons/e_light.svg',
+                state / 'ergo-switcher/statistics.sqlite3',
             )
             for path in (*legacy_icons, *user_files):
                 path.parent.mkdir(parents=True, exist_ok=True)

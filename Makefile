@@ -1,13 +1,13 @@
 .PHONY: run run-learn run-input-debug run-modifier-experiment-100 run-modifier-experiment-101 run-capture-experiment-102 fmt-check test logs
 
 run:
-	cargo build --bin true-switcher
-	chcon -t bin_t "$(CURDIR)/target/debug/true-switcher"
+	cargo build --bin ergo-switcher
+	chcon -t bin_t "$(CURDIR)/target/debug/ergo-switcher"
 	sudo systemd-run --pty --wait --collect \
 		--uid="$$(id -u)" \
 		--property=SupplementaryGroups=input \
 		--setenv=DBUS_SESSION_BUS_ADDRESS="$${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$$(id -u)/bus}" \
-		"$(CURDIR)/target/debug/true-switcher"
+		"$(CURDIR)/target/debug/ergo-switcher"
 
 run-input-debug:
 	cargo build --bin input-debug
@@ -49,10 +49,10 @@ fmt-check:
 	cargo fmt --check
 
 test:
-	cargo test --bin true-switcher
+	cargo test --bin ergo-switcher
 
 logs:
-	sudo journalctl -u true-switcher.service -n 1000 -f
+	sudo journalctl -u ergo-switcher.service -n 1000 -f
 
 .PHONY: install uninstall
 install uninstall:
@@ -60,14 +60,14 @@ install uninstall:
 
 .PHONY: build update-installed
 build:
-	cargo build --release --bin true-switcher
+	cargo build --release --bin ergo-switcher
 
 update-installed: build
-	test -f /usr/local/bin/true-switcher
-	sudo systemctl stop true-switcher.service
-	sudo install -m 755 target/release/true-switcher /usr/local/bin/true-switcher
-	if command -v restorecon >/dev/null 2>&1; then sudo restorecon /usr/local/bin/true-switcher; fi
-	sudo systemctl start true-switcher.service
+	test -f /usr/local/bin/ergo-switcher
+	sudo systemctl stop ergo-switcher.service
+	sudo install -m 755 target/release/ergo-switcher /usr/local/bin/ergo-switcher
+	if command -v restorecon >/dev/null 2>&1; then sudo restorecon /usr/local/bin/ergo-switcher; fi
+	sudo systemctl start ergo-switcher.service
 
 score: build
 	cargo run --release --locked -- score

@@ -10,14 +10,14 @@ from pathlib import Path
 from typing import List
 
 ROOT = Path(__file__).resolve().parent.parent
-BINARY = Path('/usr/local/bin/true-switcher')
-LEGACY_ICON_DIRECTORY = Path('/usr/local/share/true-switcher/icons')
+BINARY = Path('/usr/local/bin/ergo-switcher')
+LEGACY_ICON_DIRECTORY = Path('/usr/local/share/ergo-switcher/icons')
 LEGACY_ICONS = (LEGACY_ICON_DIRECTORY / 'icon.svg', LEGACY_ICON_DIRECTORY / 'icon_error.svg')
-SYSTEM_UNIT = Path('/etc/systemd/system/true-switcher.service')
-USER_UNIT = Path.home() / '.config/systemd/user/true-switcher-session.service'
-POLKIT = Path('/etc/polkit-1/rules.d/49-true-switcher.rules')
-SYSTEM_NAME = 'true-switcher.service'
-USER_NAME = 'true-switcher-session.service'
+SYSTEM_UNIT = Path('/etc/systemd/system/ergo-switcher.service')
+USER_UNIT = Path.home() / '.config/systemd/user/ergo-switcher-session.service'
+POLKIT = Path('/etc/polkit-1/rules.d/49-ergo-switcher.rules')
+SYSTEM_NAME = 'ergo-switcher.service'
+USER_NAME = 'ergo-switcher-session.service'
 SYSTEM_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 QDBUS_NAMES = ('qdbus-qt6', 'qdbus6', 'qdbus')
 
@@ -54,7 +54,7 @@ def _path_exists(path: Path, is_privileged: bool) -> bool:
 
 def _check_invocation() -> None:
     if os.geteuid() == 0 or 'SUDO_USER' in os.environ:
-        if os.environ.get('TRUE_SWITCHER_INSTALL_ALLOW_SUDO') == '1':
+        if os.environ.get('ERGO_SWITCHER_INSTALL_ALLOW_SUDO') == '1':
             raise RuntimeError('NOT IMPLEMENTED')
         raise RuntimeError('Run make without sudo; the installer invokes sudo when needed.')
 
@@ -77,9 +77,9 @@ def _find_qdbus() -> str:
 
 
 def _preflight() -> bool:
-    binary = ROOT / 'target/release/true-switcher'
+    binary = ROOT / 'target/release/ergo-switcher'
     if not binary.is_file() or not os.access(binary, os.X_OK):
-        raise RuntimeError('Build the executable target/release/true-switcher first.')
+        raise RuntimeError('Build the executable target/release/ergo-switcher first.')
     print(f'qdbus executable: {_find_qdbus()}')
     if os.environ.get('XDG_SESSION_TYPE') != 'wayland' or 'KDE' not in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':'):
         raise RuntimeError('An active KDE Wayland session is required.')
@@ -105,7 +105,7 @@ def _contents() -> tuple:
     if any(c in user for c in '\n\r%'):
         raise RuntimeError('Unsupported username for systemd unit.')
     system = f'''[Unit]
-Description=True Switcher
+Description=Ergo Switcher
 
 [Service]
 Type=simple
@@ -119,7 +119,7 @@ SuccessExitStatus=75
 RestartForceExitStatus=75
 '''
     session = f'''[Unit]
-Description=True Switcher graphical session
+Description=Ergo Switcher graphical session
 Requisite=graphical-session.target
 After=graphical-session.target
 PartOf=graphical-session.target
@@ -158,22 +158,22 @@ def _instructions(policy: bool, skip: bool) -> None:
     if policy and skip:
         print('''The installer skipped SELinux labeling. Apply the SELinux label defined by policy for this path and verify it:
 
-sudo restorecon -v /usr/local/bin/true-switcher
-matchpathcon -V /usr/local/bin/true-switcher
+sudo restorecon -v /usr/local/bin/ergo-switcher
+matchpathcon -V /usr/local/bin/ergo-switcher
 
-If either command fails or reports a label mismatch, resolve the issue before restarting True Switcher.''')
+If either command fails or reports a label mismatch, resolve the issue before restarting Ergo Switcher.''')
     if policy:
-        print('''[!] You have SELinux on your system. Now you have to do these manual checks to verify that is is not blocking TrueSwitcher:
+        print('''[!] You have SELinux on your system. Now you have to do these manual checks to verify that is is not blocking Ergo Switcher:
     1. `getenforce` — If Disabled, stop here: SELinux checks and denials are absent, installation is fine.
-    2. `matchpathcon -V /usr/local/bin/true-switcher` — expected exit status 0 and a matching label.
-    3. `systemctl --user is-active true-switcher-session.service` — expected active.
-    4. `systemctl is-active true-switcher.service` — expected active.
+    2. `matchpathcon -V /usr/local/bin/ergo-switcher` — expected exit status 0 and a matching label.
+    3. `systemctl --user is-active ergo-switcher-session.service` — expected active.
+    4. `systemctl is-active ergo-switcher.service` — expected active.
     5. `sudo ausearch -m AVC,USER_AVC -ts recent` — check for denials related to this startup. A denial in Permissive would block the operation in Enforcing.''')
 
 
 def _install() -> None:
     policy = _preflight()
-    skip = os.environ.get('TRUE_SWITCHER_INSTALL_SELINUX_SKIP') == '1'
+    skip = os.environ.get('ERGO_SWITCHER_INSTALL_SELINUX_SKIP') == '1'
     created = []
     enable_attempted = False
     start_attempted = False
@@ -185,7 +185,7 @@ def _install() -> None:
                 path = Path(temp) / name
                 path.write_text(content, encoding='utf-8')
                 sources.append(path)
-            for source, dest, privileged in ((ROOT / 'target/release/true-switcher', BINARY, True), (sources[0], SYSTEM_UNIT, True), (sources[1], USER_UNIT, False), (sources[2], POLKIT, True)):
+            for source, dest, privileged in ((ROOT / 'target/release/ergo-switcher', BINARY, True), (sources[0], SYSTEM_UNIT, True), (sources[1], USER_UNIT, False), (sources[2], POLKIT, True)):
                 created.append((dest, privileged))
                 _install_file(source, dest, privileged)
             if policy and not skip:
@@ -193,7 +193,7 @@ def _install() -> None:
                     _run(['sudo', 'restorecon', str(BINARY)])
                     _run(['matchpathcon', '-V', str(BINARY)])
                 except subprocess.CalledProcessError as error:
-                    raise RuntimeError('SELinux labeling failed. Retry with TRUE_SWITCHER_INSTALL_SELINUX_SKIP=1. ' + error.stderr) from error
+                    raise RuntimeError('SELinux labeling failed. Retry with ERGO_SWITCHER_INSTALL_SELINUX_SKIP=1. ' + error.stderr) from error
             _run(['systemd-analyze', 'verify', str(SYSTEM_UNIT)])
             _run(['systemd-analyze', '--user', 'verify', str(USER_UNIT)])
             _run(['sudo', 'systemctl', 'daemon-reload'])
@@ -222,7 +222,7 @@ def _install() -> None:
             if result.returncode:
                 print(f'Rollback reload failed: {result.stderr}', file=sys.stderr)
         raise
-    print('[SUCCESS] True Switcher started and autostart enabled.')
+    print('[SUCCESS] Ergo Switcher started and autostart enabled.')
     _instructions(policy, skip)
 
 

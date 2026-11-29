@@ -77,7 +77,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     };
     let audio = Simple::new(
         None,
-        "true-switcher-sound-debug",
+        "ergo-switcher-sound-debug",
         stream::Direction::Playback,
         None,
         "debug beep",

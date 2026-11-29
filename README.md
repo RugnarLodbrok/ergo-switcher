@@ -1,10 +1,16 @@
-# True Switcher
+# Ergo Switcher
 
 Keyboard layout switcher.
  - manual: Press Pause/Break to retype the last word using a different keyboard layout
  - automatic: 
    - Regex-based rules - for user-defined cases
    - dictionary-based heuristics - for general words
+
+### Principles and priorities
+- Ergonomics
+- Heuristic accuracy
+- Performance
+
 
 ## Table of contents
 
@@ -41,7 +47,7 @@ Keyboard layout switcher.
 | [layout-fix](https://github.com/AkuLinker/layout-fix) | doesn't support last word retyping, but has different features|
 | [XSwitcher](https://github.com/ds-voix/xswitcher) | probably has bugs, or I couldn't configure it well. Very convoluted way of configuration |
 | [GSwitch](https://github.com/arumata/gswitch) | uses noticeable delays for switching. It works unreliably when the delays are set to 0. Slow switching often interferes with fast typing |
-| [Mahou](https://gitea.com/BladeMight/Mahou) | Best of them all, but only for Windows. Inspiration for TrueSwitcher |
+| [Mahou](https://gitea.com/BladeMight/Mahou) | Best of them all, but only for Windows. Inspiration for Ergo Switcher |
 | [Mahou3](https://github.com/Sippelin/Mahou3) | continuation of Mahou |
 
 ## Supported environments
@@ -98,28 +104,28 @@ make install
 
 #### what `make install` does
 
-- Creates `~/.config/true-switcher/config.toml`, no overwrite
-- Installs the binary in `/usr/local/bin` and tray icons in `/usr/local/share/true-switcher/icons`.
+- Creates `~/.config/ergo-switcher/config.toml`, no overwrite
+- Installs `/usr/local/bin/ergo-switcher` with embedded tray icons. On startup, Ergo Switcher writes the icons to the user's XDG cache.
 - Installs system and user `systemd` units and a `polkit` rule. See below for details on the systemd units
 - Restores the binary's SELinux label when applicable.
-- Starts True Switcher and enables it to start automatically in future graphical sessions.
+- Starts Ergo Switcher and enables it to start automatically in future graphical sessions.
 - Provides steps for checking for SELinux permission issues
 
 #### systemd integration
 
-- **`true-switcher.service` (system)**
-  - runs True Switcher as your user
+- **`ergo-switcher.service` (system)**
+  - runs Ergo Switcher as your user
   - access to input devices is granted via supplementary group `input`, without adding your user to that group
-- **`true-switcher-session.service` (user)** 
+- **`ergo-switcher-session.service` (user)**
   - oneshot
   - ties the system service to your KDE Plasma session.
   - It starts the system service at graphical login and stops it when the graphical session ends.
 
-The installed `polkit` rule allows your user to start, stop, and restart `true-switcher.service` without `sudo`.
+The installed `polkit` rule allows your user to start, stop, and restart `ergo-switcher.service` without `sudo`.
 
 ## Tray and configuration
 
- - application config is `~/.config/true-switcher/config.toml`
+ - application config is `~/.config/ergo-switcher/config.toml`
  - to apply read changes from file the app needs a restart (tray → right click → reload)
  - configuration changes via tray are in-memory, config file is not affected
 
@@ -146,7 +152,7 @@ Regex rules are deterministic and have strict priority over dictionary-based swi
 
 ### Regex rules
 
-True-switcher uses Rust `regex` syntax.
+Ergo Switcher uses Rust `regex` syntax.
 An automatic switch is triggered when any pattern matches the last typed word, including the first trailing space.
 
 configuration example
@@ -163,7 +169,7 @@ patterns = [            # Rust regex patterns matched against the converted word
 
 ### Dictionary-based switch
 
-True-switcher can trigger automatic switches using word dictionaries and heuristics.
+Ergo Switcher can trigger automatic switches using word dictionaries and heuristics.
 And there are also ways to adjust the behavior. 
 
 - This repo doesn't supply dictionaries; you can find suitable dicts in https://github.com/hermitdave/FrequencyWords
@@ -210,7 +216,7 @@ dictionary-based switch can do undesired switches. To prevent these, there are _
   - to switch word that you want to be switched automatically
 - each successful _teach_ adds score to currently typed word (unfinished words saved as-is), a word is also counted if _teach_ happens after trailing spaces.
 - score is added to `delta score` (see above) and affects auto-switch decision-making
-- learned rules are stored in `~/.config/true-switcher/learned-rules.toml`
+- learned rules are stored in `~/.config/ergo-switcher/learned-rules.toml`
 
 ```toml
 [us]
@@ -223,7 +229,7 @@ dictionary-based switch can do undesired switches. To prevent these, there are _
 
 ## Autoswitch & gaming interference
 
-In games, movement keys can look like typed text to true-switcher.
+In games, movement keys can look like typed text to ergo-switcher.
  - Mouse movement pauses both regex and dictionary switching.
  - The pause lasts 500 ms (by default) after the last mouse movement.
  - Touchpad movement and wheel scrolling don't count.
@@ -237,8 +243,8 @@ mouse_motion_pause_ms = 500  # Set to 0 to disable the pause
 
 ## Switching statistics
 
-Currently, true-switcher writes typing and switching statistics in sqlite. All typing is saved, and passwords too
-`~/.local/state/true-switcher/statistics.sqlite3 `
+Currently, ergo-switcher writes typing and switching statistics in sqlite. All typing is saved, and passwords too
+`~/.local/state/ergo-switcher/statistics.sqlite3`
 
 TODO: make it optional
 
@@ -247,5 +253,5 @@ TODO: make it optional
 When the app runs as service, it runs from system environment, but explicitly uses user's XDG paths, as if it was run from user session.
 
 - `XDG_CONFIG_HOME` — KDE keyboard layout config (`~/.config/kxkbrc`).
-- `XDG_STATE_HOME` — typing statistics (`~/.local/state/true-switcher/statistics.sqlite3`).
-- `XDG_CACHE_HOME` — tray icons (`~/.cache/true-switcher/icons`).
+- `XDG_STATE_HOME` — typing statistics (`~/.local/state/ergo-switcher/statistics.sqlite3`).
+- `XDG_CACHE_HOME` — tray icons (`~/.cache/ergo-switcher/icons`).

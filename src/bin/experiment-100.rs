@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use evdev::{AttributeSet, Device, EventType, InputEvent, KeyCode, uinput::VirtualDevice};
 
-const DEVICE_NAME: &str = "true-switcher-modifier-experiment";
+const DEVICE_NAME: &str = "ergo-switcher-modifier-experiment";
 const LOG_PREFIX: &str = "modifier-experiment";
 const LOG_DATE_FORMAT: &str = "+%Y-%m-%d_%H-%M-%S.%NZ";
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -85,7 +85,7 @@ fn open_keyboards(log: &mut Log) -> io::Result<Vec<Keyboard>> {
         let device = Device::open(&path).map_err(|error| {
             io::Error::new(error.kind(), format!("{}: {error}", path.display()))
         })?;
-        if matches!(device.name(), Some(DEVICE_NAME | "true-switcher-keyboard")) {
+        if matches!(device.name(), Some(DEVICE_NAME | "ergo-switcher-keyboard")) {
             continue;
         }
         let is_keyboard = device.supported_keys().is_some_and(|keys| {

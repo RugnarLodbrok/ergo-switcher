@@ -44,7 +44,7 @@ impl Sound {
             match start_worker(self.tones.clone()) {
                 Ok(worker) => *sender = Some(worker),
                 Err(error) => {
-                    log::warn!("true-switcher: cannot start sound worker: {error}");
+                    log::warn!("ergo-switcher: cannot start sound worker: {error}");
                     return;
                 }
             }
@@ -52,7 +52,7 @@ impl Sound {
         if let Some(worker) = sender.as_ref()
             && let Err(error) = worker.send(signal)
         {
-            log::warn!("true-switcher: sound worker unavailable: {error}");
+            log::warn!("ergo-switcher: sound worker unavailable: {error}");
             *sender = None;
         }
     }
@@ -79,7 +79,7 @@ fn start_worker(tones: Arc<Tones>) -> std::io::Result<Sender<Signal>> {
             .collect();
         while let Ok(signal) = receiver.recv() {
             if let Err(error) = play(&samples[&signal]) {
-                log::warn!("true-switcher: sound: {error}");
+                log::warn!("ergo-switcher: sound: {error}");
             }
         }
     })?;
@@ -130,7 +130,7 @@ fn play(samples: &[u8]) -> Result<(), libpulse_binding::error::PAErr> {
     };
     let audio = Simple::new(
         None,
-        "true-switcher",
+        "ergo-switcher",
         stream::Direction::Playback,
         None,
         "layout switch",

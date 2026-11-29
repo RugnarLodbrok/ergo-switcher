@@ -1939,7 +1939,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "true-switcher-dict-{}-{}.txt",
+            "ergo-switcher-dict-{}-{}.txt",
             std::process::id(),
             NEXT_ID.fetch_add(1, Ordering::Relaxed),
         ));

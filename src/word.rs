@@ -80,7 +80,7 @@ impl Word {
                 let error = crate::xkb::ConversionError::UnknownLayout {
                     key: self.entries[start].stroke.key,
                 };
-                log::error!("true-switcher: text conversion: {error}");
+                log::error!("ergo-switcher: text conversion: {error}");
                 error
             })?;
             let end = (start + 1..self.entries.len())

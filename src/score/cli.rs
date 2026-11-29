@@ -65,7 +65,7 @@ impl Options {
 
 fn command() -> Command {
     Command::new(COMMAND)
-        .bin_name("true-switcher score")
+        .bin_name("ergo-switcher score")
         .about("Score words against the configured dictionaries in a single session.\nRead requests from stdin until EOF.")
         .arg(
             Arg::new(LEARNED_RULES)
