@@ -15,6 +15,7 @@ use super::{ScoreSession, progress};
 pub(crate) const COMMAND: &str = "score";
 const LEARNED_RULES: &str = "learned-rules";
 const THRESHOLD: &str = "threshold";
+const PUNCTUATION_SPLIT_SCORING: &str = "punctuation-split-scoring";
 const PROMPT: &str = "> ";
 const END_OK: &str = "END OK";
 const END_ERROR: &str = "END ERROR";
@@ -47,6 +48,7 @@ Exit status:
 struct Options {
     is_learned_enabled: bool,
     threshold: Option<f64>,
+    punctuation_split_scoring: Option<bool>,
 }
 
 impl Options {
@@ -56,6 +58,7 @@ impl Options {
         Ok(Self {
             is_learned_enabled: matches.get_flag(LEARNED_RULES),
             threshold: matches.get_one(THRESHOLD).copied(),
+            punctuation_split_scoring: matches.get_one(PUNCTUATION_SPLIT_SCORING).copied(),
         })
     }
 }
@@ -79,6 +82,14 @@ fn command() -> Command {
                 .allow_negative_numbers(true)
                 .value_parser(parse_threshold)
                 .help("Override heuristics.threshold for both directions in this session. Must be finite and positive."),
+        )
+        .arg(
+            Arg::new(PUNCTUATION_SPLIT_SCORING)
+                .short('p')
+                .long(PUNCTUATION_SPLIT_SCORING)
+                .value_name("BOOL")
+                .value_parser(clap::value_parser!(bool))
+                .help("Override heuristics.punctuation_split_scoring for this session with true or false. If omitted, use the configured value (default: false)."),
         )
         .after_help(AFTER_HELP)
 }
@@ -110,7 +121,10 @@ fn run_with_options(options: Options) -> Result<ExitCode, String> {
     let stderr = io::stderr();
     let is_interactive = stdin.is_terminal();
     let is_stderr_terminal = stderr.is_terminal();
-    let (config, config_file) = config::load()?;
+    let (mut config, config_file) = config::load()?;
+    if let Some(is_split_enabled) = options.punctuation_split_scoring {
+        config.heuristics.punctuation_split_scoring = is_split_enabled;
+    }
     let kde_path = kde::config_path().map_err(|error| error.to_string())?;
     let session = progress::during_load(is_interactive && is_stderr_terminal, |observer| {
         ScoreSession::from_config(
@@ -236,12 +250,14 @@ mod tests {
             parse(&[]),
             Options {
                 is_learned_enabled: false,
-                threshold: None
+                threshold: None,
+                punctuation_split_scoring: None,
             }
         );
         let expected = Options {
             is_learned_enabled: true,
             threshold: Some(2.5),
+            punctuation_split_scoring: None,
         };
         assert_eq!(parse(&["-l", "-t", "2.5"]), expected);
         assert_eq!(parse(&["--learned-rules", "--threshold", "2.5"]), expected);

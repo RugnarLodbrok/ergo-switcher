@@ -47,12 +47,14 @@ dict_skip_pattern = ''
 
 # Regex matching one Unicode character. Use literals, character classes, or alternatives.
 # This setting defines strong punctuation and protects punctuation-only words from dictionary autoswitch.
-# Dictionary scoring also tries removing punctuation from both ends and splitting on internal punctuation.
+# Dictionary scoring also tries removing punctuation from both ends.
 # An empty string disables punctuation handling.
 punctuation = '[`~<>\p{P}]'
 
-# When scoring a word with internal punctuation, the penalty offsets the
-# higher scores that short split parts can have compared with the full token.
+# Also score the parts separated by internal punctuation.
+punctuation_split_scoring = false
+
+# With punctuation_split_scoring enabled, subtract this penalty from the lowest part score.
 split_score_penalty = 6
 
 # Optional regex rule set. Use an XKB layout identifier configured in KDE.

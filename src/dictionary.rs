@@ -320,6 +320,7 @@ impl LayoutIndexes<'_> {
         text: &'a str,
         punctuation: Option<&PunctuationRuns>,
         is_word_end: bool,
+        is_punctuation_split_scoring_enabled: bool,
         split_score_penalty: f64,
     ) -> ScoredKey<'a> {
         let mut best = self.score_text(text, is_word_end);
@@ -334,11 +335,13 @@ impl LayoutIndexes<'_> {
                 best = trimmed;
             }
         }
-        if let Some(split) = self.score_parts(
-            punctuation.separator.split(remainder),
-            is_remainder_exact,
-            split_score_penalty,
-        ) && split.total > best.total
+        if is_punctuation_split_scoring_enabled
+            && let Some(split) = self.score_parts(
+                punctuation.separator.split(remainder),
+                is_remainder_exact,
+                split_score_penalty,
+            )
+            && split.total > best.total
         {
             best = split;
         }
@@ -385,11 +388,17 @@ pub(crate) struct DictionaryAutoSwitch {
     threshold: f64,
     ambiguity_score_floor: Option<f64>,
     punctuation: Option<PunctuationRuns>,
+    is_punctuation_split_scoring_enabled: bool,
     split_score_penalty: f64,
     pub(crate) learned: LearnedRules,
 }
 
 impl DictionaryAutoSwitch {
+    #[cfg(test)]
+    pub(crate) fn enable_punctuation_split_scoring(&mut self) {
+        self.is_punctuation_split_scoring_enabled = true;
+    }
+
     #[cfg(test)]
     pub(crate) fn load(
         settings: &Configuration,
@@ -495,6 +504,7 @@ impl DictionaryAutoSwitch {
             threshold: settings.heuristics.threshold,
             ambiguity_score_floor: settings.heuristics.ambiguity_score_floor,
             punctuation,
+            is_punctuation_split_scoring_enabled: settings.heuristics.punctuation_split_scoring,
             split_score_penalty: settings.heuristics.split_score_penalty,
             ..Self::default()
         })
@@ -538,6 +548,7 @@ impl DictionaryAutoSwitch {
             &text,
             self.punctuation.as_ref(),
             is_word_end,
+            self.is_punctuation_split_scoring_enabled,
             self.split_score_penalty,
         );
         let key = match key {
@@ -1188,14 +1199,65 @@ mod tests {
     }
 
     #[test]
+    fn keeps_full_and_trimmed_keys_eligible_with_split_scoring_disabled() {
+        use KeyCode as K;
+
+        let mut dictionaries = test_dictionaries(
+            5.0,
+            [
+                ("us", "", "a 2\nb$z 4\na.b$z 1\nz 1"),
+                ("ru", "", "жфюи 2\nя 4\nжфюи;я 1\nю 1"),
+            ],
+        );
+        dictionaries.split_score_penalty = 0.0;
+        let mut word = word_from_keys(&[K::KEY_SEMICOLON, K::KEY_A, K::KEY_DOT, K::KEY_B]);
+        push_key(
+            &mut word,
+            Stroke {
+                key: K::KEY_4,
+                shift: true,
+            },
+        );
+        push_key(
+            &mut word,
+            Stroke {
+                key: K::KEY_Z,
+                shift: false,
+            },
+        );
+
+        for (is_word_end, us_key, ru_key) in
+            [(false, "a.b$z", "жфюи;я"), (true, "a.b$z ", "жфюи;я ")]
+        {
+            let us = dictionaries.layout_score(&word, 0, is_word_end).unwrap();
+            let ru = dictionaries.layout_score(&word, 1, is_word_end).unwrap();
+            assert_eq!((us.key.as_str(), us.total), (us_key, -3.0));
+            assert_eq!((ru.key.as_str(), ru.total), (ru_key, -3.0));
+        }
+
+        dictionaries.enable_punctuation_split_scoring();
+        for is_word_end in [false, true] {
+            assert_eq!(
+                layout_total(&dictionaries, &word, 0, is_word_end),
+                Some(-2.0)
+            );
+            assert_eq!(
+                layout_total(&dictionaries, &word, 1, is_word_end),
+                Some(-2.0)
+            );
+        }
+    }
+
+    #[test]
     fn splits_in_the_layout_with_internal_punctuation_and_scores_the_last_part_exactly_at_the_end()
     {
         use KeyCode as K;
 
-        let dictionaries = test_dictionaries(
+        let mut dictionaries = test_dictionaries(
             5.0,
             [("us", "", "foo 4\nbar 1\nbart 3"), ("ru", "", "кот 1")],
         );
+        dictionaries.enable_punctuation_split_scoring();
         let ru = Layout::new("ru", "", "", "");
         let mut word = word_from_keys(&[
             K::KEY_F,
@@ -1235,6 +1297,7 @@ mod tests {
                 ("ru", "", "ащщжифк 4\nифя 1\nя 3"),
             ],
         );
+        dictionaries.enable_punctuation_split_scoring();
         let us = Layout::new("us", "", "", "");
         let mut word = word_from_keys(&[
             K::KEY_F,
@@ -1283,6 +1346,7 @@ mod tests {
                 ("ru", "", "кот 1"),
             ],
         );
+        dictionaries.enable_punctuation_split_scoring();
         let word = word_from_keys(&[K::KEY_A, K::KEY_DOT, K::KEY_B]);
         for _ in 0..2 {
             dictionaries.learned.increment("us", "a").unwrap();
@@ -1311,6 +1375,7 @@ mod tests {
             1.5,
             [("us", "", "a 63\nb 1\nz 64"), ("ru", "", "фюи 1\nя 511")],
         );
+        dictionaries.enable_punctuation_split_scoring();
         dictionaries.learned.increment("ru", "фюи").unwrap();
         for _ in 0..2 {
             dictionaries.learned.increment("us", "b").unwrap();
@@ -1338,6 +1403,7 @@ mod tests {
             5.0,
             [("us", "", "a 1\na.b 1\nb 2\nz 4"), ("ru", "", "кот 1")],
         );
+        dictionaries.enable_punctuation_split_scoring();
         let word = word_from_keys(&[K::KEY_A, K::KEY_DOT, K::KEY_B]);
         for expected_key in ["a ", "b "] {
             dictionaries.learned.increment("us", "a").unwrap();
@@ -1346,10 +1412,11 @@ mod tests {
             assert_eq!(score.total, -2.0);
         }
 
-        let dictionaries = test_dictionaries(
+        let mut dictionaries = test_dictionaries(
             5.0,
             [("us", "", "a.b 1\napple 1\nb 2\nz 4"), ("ru", "", "кот 1")],
         );
+        dictionaries.enable_punctuation_split_scoring();
         assert_eq!(layout_total(&dictionaries, &word, 0, false), Some(-3.0));
     }
 

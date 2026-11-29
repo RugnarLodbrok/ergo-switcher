@@ -74,8 +74,9 @@ fn dictionary_splits_text_from_a_single_stroke_with_multiple_symbols() {
         stroke,
         layout: None,
     });
-    let dictionaries =
+    let mut dictionaries =
         test_dictionaries(5.0, [("us", "", "a 4\nb 1\nbeta 3"), ("ru", "", "кот 1")]);
+    dictionaries.enable_punctuation_split_scoring();
     let comparison = dictionaries.comparison(&word, &layout, false).unwrap();
     assert_eq!(comparison.current_base_score, -1.0);
 }

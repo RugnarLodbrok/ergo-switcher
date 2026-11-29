@@ -4376,6 +4376,7 @@ file = {path:?}
                 ("ru", "", "ф 255\nфю 255\nфюи 1\nя 1"),
             ],
         );
+        dictionaries.enable_punctuation_split_scoring();
         dictionaries.learned.increment("ru", "фюи").unwrap();
         dictionaries.learned.increment("us", "b").unwrap();
         dictionaries.learned.increment("us", "b").unwrap();

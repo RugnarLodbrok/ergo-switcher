@@ -74,6 +74,7 @@ pub struct HeuristicsConfiguration {
     pub threshold: f64,
     pub dict_skip_pattern: String,
     pub punctuation: String,
+    pub punctuation_split_scoring: bool,
     #[serde(deserialize_with = "deserialize_split_score_penalty")]
     pub split_score_penalty: f64,
     #[serde(deserialize_with = "deserialize_ambiguity_score_floor")]
@@ -86,6 +87,7 @@ impl Default for HeuristicsConfiguration {
             threshold: DEFAULT_DICTIONARY_THRESHOLD,
             dict_skip_pattern: String::new(),
             punctuation: DEFAULT_PUNCTUATION.to_owned(),
+            punctuation_split_scoring: false,
             split_score_penalty: DEFAULT_SPLIT_SCORE_PENALTY,
             ambiguity_score_floor: None,
         }
@@ -565,6 +567,7 @@ fn validate_config_paths(document: &DocumentMut) -> Result<(), String> {
             &[
                 "dict_skip_pattern",
                 "punctuation",
+                "punctuation_split_scoring",
                 "split_score_penalty",
                 "ambiguity_score_floor",
             ],
@@ -734,6 +737,37 @@ mod tests {
             let error = load_from(&path).err().expect(pattern);
             assert!(error.contains("Invalid punctuation"), "{pattern}: {error}");
         }
+    }
+
+    #[test]
+    fn installer_template_explicitly_disables_punctuation_split_scoring() {
+        let contents = include_str!("../installer/config.example.toml");
+        let (config, document) = parse_configuration(contents).unwrap();
+        assert_eq!(
+            document[HEURISTICS_SECTION]["punctuation_split_scoring"].as_bool(),
+            Some(false)
+        );
+        assert!(!config.heuristics.punctuation_split_scoring);
+    }
+
+    #[test]
+    fn reads_and_validates_punctuation_split_scoring() {
+        const BASE: &str = "hotkeys.switch_key = 'KEY_PAUSE'";
+        for (section, expected) in [
+            ("", false),
+            ("\n[heuristics]", false),
+            ("\n[heuristics]\npunctuation_split_scoring = false", false),
+            ("\n[heuristics]\npunctuation_split_scoring = true", true),
+        ] {
+            let config = from_contents(&format!("{BASE}{section}")).unwrap();
+            assert_eq!(config.heuristics.punctuation_split_scoring, expected);
+        }
+
+        let contents = format!("{BASE}\nheuristics.punctuation_split_scoring = 'false'");
+        let error = from_contents(&contents)
+            .err()
+            .expect("expected a type error");
+        assert!(error.contains("punctuation_split_scoring"), "{error}");
     }
 
     #[test]
