@@ -2947,6 +2947,59 @@ patterns = ['^\.тф']
     }
 
     #[test]
+    fn numeric_tokens_neither_switch_by_dictionary_nor_join_the_ambiguity_chain() {
+        use KeyCode as K;
+
+        for (current, keys, us_records, ru_records) in [
+            ("ru", &[K::KEY_3][..], "z 1", "я 1"),
+            ("ru", &[K::KEY_3, K::KEY_3][..], "33 1", "я 1"),
+            ("ru", &[K::KEY_3, K::KEY_3][..], "33 1", "33 1"),
+            (
+                "us",
+                &[K::KEY_3, K::KEY_DOT, K::KEY_1, K::KEY_4][..],
+                "z 1",
+                "3ю14 1",
+            ),
+        ] {
+            let mut input = auto_input_with_patterns("");
+            input.accept_layout(Some(layout(current)), false);
+            enable_punctuation_boundaries(&mut input);
+            input.auto_switch.dictionaries = crate::dictionary::test_dictionaries(
+                5.0,
+                [("us", "", us_records), ("ru", "", ru_records)],
+            );
+            input
+                .auto_switch
+                .dictionaries
+                .learned
+                .increment("us", "3xui")
+                .unwrap();
+
+            for key in keys.iter().copied().chain([K::KEY_SPACE]) {
+                tap_keys(&mut input, [key]);
+                assert!(input.switch_request().is_none(), "{keys:?}, {key:?}");
+                assert_eq!(input.latest_word().unwrap().chain_member, None, "{keys:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn switch_rules_can_switch_numeric_tokens() {
+        use KeyCode as K;
+
+        let mut input = auto_input_with_patterns("'^33 ?$'");
+        input.auto_switch.dictionaries =
+            crate::dictionary::test_dictionaries(5.0, [("us", "", "33 1"), ("ru", "", "я 1")]);
+
+        tap_keys(&mut input, [K::KEY_3]);
+        assert!(input.switch_request().is_none());
+        tap_keys(&mut input, [K::KEY_3]);
+        let request = input.switch_request().unwrap();
+        assert_eq!(request.mode, crate::switcher::SwitchMode::Pattern);
+        assert_eq!(request.target.unwrap().name(), "us");
+    }
+
+    #[test]
     fn punctuation_defers_a_dictionary_switch_on_the_first_space() {
         use KeyCode as K;
         let mut input = auto_input_with_patterns("");

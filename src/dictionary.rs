@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader};
 use std::ops::Range;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 
@@ -27,6 +27,12 @@ pub(crate) type DictionaryLoadObserver<'a> = dyn FnMut(&Path, DictionaryLoadProg
 // A fixed log2 probability keeps this weight independent of dictionary frequency units.
 const LEARNED_BASE_SCORE: f64 = -18.0;
 const AMBIGUOUS_WORD_DSCORE_MULTIPLIER: f64 = 1.0;
+const DECIMAL_DIGIT_PATTERN: &str = r"\p{Nd}";
+static DECIMAL_DIGIT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(DECIMAL_DIGIT_PATTERN).expect("valid decimal digit pattern"));
+static DECIMAL_DIGITS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"\A{DECIMAL_DIGIT_PATTERN}+\z")).expect("valid decimal digit pattern")
+});
 
 struct Node<T> {
     value: T,
@@ -243,14 +249,19 @@ impl PunctuationRuns {
         };
         Ok(Some(Self {
             full: compile(r"\A", r"\z")?,
-            leading: compile(r"\A", "")?,
+            leading: Regex::new(&format!(r"\A(?:(?:{pattern})|{DECIMAL_DIGIT_PATTERN})+"))
+                .map_err(punctuation::invalid_pattern)?,
             trailing: compile("", r"\z")?,
             separator: compile("", "")?,
         }))
     }
 
+    fn leading_len(&self, text: &str) -> usize {
+        self.leading.find(text).map_or(0, |matched| matched.end())
+    }
+
     fn trim_edges<'a>(&self, text: &'a str) -> (&'a str, bool) {
-        let start = self.leading.find(text).map_or(0, |matched| matched.end());
+        let start = self.leading_len(text);
         let remainder = &text[start..];
         let end = self
             .trailing
@@ -303,13 +314,20 @@ impl LayoutIndexes<'_> {
         let mut parts = parts.filter(|part| !part.is_empty()).peekable();
         let first = parts.next()?;
         parts.peek()?;
-        let mut weakest = self.score_text(first, true);
+        let mut weakest = (!DECIMAL_DIGITS.is_match(first)).then(|| self.score_text(first, true));
         while let Some(part) = parts.next() {
+            if DECIMAL_DIGITS.is_match(part) {
+                continue;
+            }
             let candidate = self.score_text(part, is_last_exact || parts.peek().is_some());
-            if candidate.total < weakest.total {
-                weakest = candidate;
+            if weakest
+                .as_ref()
+                .is_none_or(|score| candidate.total < score.total)
+            {
+                weakest = Some(candidate);
             }
         }
+        let mut weakest = weakest?;
         weakest.total -= split_score_penalty;
         weakest.penalty = split_score_penalty;
         Some(weakest)
@@ -600,6 +618,15 @@ impl DictionaryAutoSwitch {
         })
     }
 
+    fn is_numeric_token(&self, text: &str) -> bool {
+        match &self.punctuation {
+            Some(punctuation) => {
+                punctuation.leading_len(text) == text.len() && DECIMAL_DIGIT.is_match(text)
+            }
+            None => DECIMAL_DIGITS.is_match(text),
+        }
+    }
+
     pub(crate) fn decision(
         &self,
         word: &Word,
@@ -632,11 +659,16 @@ impl DictionaryAutoSwitch {
         if !is_switch && !is_ambiguous {
             return DictionaryDecision::Keep;
         }
-        if self.punctuation.as_ref().is_some_and(|punctuation| {
-            current
-                .to_text(word.strokes())
-                .is_ok_and(|text| punctuation.full.is_match(&text))
-        }) {
+        let text = current.to_text(word.strokes()).ok();
+        if text
+            .as_deref()
+            .is_some_and(|text| self.is_numeric_token(text))
+        {
+            return DictionaryDecision::Keep;
+        }
+        if let (Some(punctuation), Some(text)) = (&self.punctuation, text)
+            && punctuation.full.is_match(&text)
+        {
             if is_word_end
                 && is_switch
                 && !word.has_dead_key_in(current)
@@ -1036,6 +1068,41 @@ mod tests {
     }
 
     #[test]
+    fn scores_keys_after_trimming_leading_digits_and_punctuation() {
+        let dictionary = trie("git 1\ngithub 4\ngit.4 1\nxui 1");
+        let mut learned = LearnedRules::default();
+        let learned_count = 20;
+        for _ in 0..learned_count {
+            learned.increment("us", "3xui").unwrap();
+        }
+        let indexes = LayoutIndexes {
+            dictionary: &dictionary,
+            learned: learned.trie("us"),
+        };
+        let punctuation = PunctuationRuns::new(crate::config::DEFAULT_PUNCTUATION).unwrap();
+        for (text, is_word_end, expected_key) in [
+            (".3git", false, "git"),
+            ("3.git", false, "git"),
+            (".٣git", false, "git"),
+            ("3.git", true, "git "),
+            ("3.git.4!", false, "git.4 "),
+        ] {
+            let score = indexes.best_key(text, punctuation.as_ref(), is_word_end, false, 0.0);
+            assert_eq!(score.key, expected_key);
+            assert_eq!(score.total, indexes.score(expected_key));
+        }
+
+        let missing = PunctuationRuns::new("").unwrap();
+        let score = indexes.best_key("3.git", missing.as_ref(), false, false, 0.0);
+        assert_eq!(score.key, "3.git");
+        assert_eq!(score.total, f64::NEG_INFINITY);
+
+        let score = indexes.best_key("3xui", punctuation.as_ref(), true, false, 0.0);
+        assert_eq!(score.key, "3xui ");
+        assert_eq!(score.total, LEARNED_BASE_SCORE + f64::from(learned_count));
+    }
+
+    #[test]
     fn scores_only_a_nonempty_remainder_of_the_leading_punctuation_match() {
         for (settings, keys, score) in [
             (
@@ -1418,6 +1485,41 @@ mod tests {
         );
         dictionaries.enable_punctuation_split_scoring();
         assert_eq!(layout_total(&dictionaries, &word, 0, false), Some(-3.0));
+    }
+
+    #[test]
+    fn skips_digit_only_parts_without_changing_split_boundaries() {
+        let dictionary = trie("foo 4\nfoos 8\nbar 2\nbars 1\n3.14 1");
+        let indexes = LayoutIndexes {
+            dictionary: &dictionary,
+            learned: None,
+        };
+        let punctuation = PunctuationRuns::new(crate::config::DEFAULT_PUNCTUATION).unwrap();
+        let penalty = 1.5;
+        for (text, is_word_end, is_split_enabled, expected_key, expected_penalty) in [
+            ("foo.123.bar", false, true, "bar", penalty),
+            ("foo.١٢٣.bar", true, true, "bar ", penalty),
+            ("foo.123", false, true, "foo ", penalty),
+            ("foo.123.bar", false, false, "foo.123.bar", 0.0),
+            ("3.14", false, true, "3.14", 0.0),
+        ] {
+            let score = indexes.best_key(
+                text,
+                punctuation.as_ref(),
+                is_word_end,
+                is_split_enabled,
+                penalty,
+            );
+            assert_eq!(score.key, expected_key, "{text}");
+            assert_eq!(score.penalty, expected_penalty, "{text}");
+            assert_eq!(score.total, indexes.score(expected_key) - expected_penalty);
+        }
+
+        assert!(
+            indexes
+                .score_parts(["3", "١٤"].into_iter(), false, penalty)
+                .is_none()
+        );
     }
 
     #[test]

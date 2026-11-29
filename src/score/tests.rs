@@ -284,6 +284,21 @@ fn marks_unavailable_comparison_and_prints_learned_adjustment_when_enabled() {
 }
 
 #[test]
+fn shows_learned_scores_for_numeric_prefixes() {
+    let fixture = Fixture::new(DICTIONARY_CONFIG);
+    fs::write(fixture.config_file.learned_rules_path(), "[us]\n3xui = 3\n").unwrap();
+    let session = fixture.load(true).unwrap();
+    let output = session.trace("ru us 3", None).unwrap();
+    assert_eq!(
+        score_rows(&output),
+        [
+            ["3", "3", "-inf", "-18.00", "+3", "+inf", "yes"],
+            ["3␣", "3␣", "-inf", "-inf", "0", "0.00", "no"],
+        ]
+    );
+}
+
+#[test]
 fn displays_the_score_and_learned_adjustment_from_the_winning_key() {
     let fixture = Fixture::new(DICTIONARY_CONFIG);
     fs::write(fixture.dir.path().join("us.txt"), ";git 1\nz 4095\n").unwrap();
