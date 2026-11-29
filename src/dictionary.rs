@@ -1902,7 +1902,7 @@ mod tests {
 
     #[test]
     fn installer_template_loads_before_and_after_configuring_dictionaries() {
-        let contents = include_str!("../installer/config.example.toml");
+        let contents = crate::config::DEFAULT_CONFIG;
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
         let load = || {

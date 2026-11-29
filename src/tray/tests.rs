@@ -1177,11 +1177,7 @@ fn dictionary_menu_refreshes_sources_and_dispatches_the_selected_open_actions() 
         menu.call::<_, _, bool>("AboutToShow", &(download_id,))
             .unwrap()
     };
-    fs::write(
-        &sources,
-        include_str!("../../installer/dict-sources.example.toml"),
-    )
-    .unwrap();
+    fs::write(&sources, crate::config::DEFAULT_DICT_SOURCES).unwrap();
     assert!(show());
     assert!(!show());
     let (updated, download) = load(download_id);
@@ -1224,11 +1220,7 @@ fn dictionary_menu_refreshes_sources_and_dispatches_the_selected_open_actions() 
             .is_err()
     );
 
-    fs::write(
-        &sources,
-        include_str!("../../installer/dict-sources.example.toml"),
-    )
-    .unwrap();
+    fs::write(&sources, crate::config::DEFAULT_DICT_SOURCES).unwrap();
     fs::File::open(&sources)
         .unwrap()
         .set_modified(std::time::SystemTime::now())
@@ -1280,7 +1272,7 @@ fn selected_dictionary_download_reuses_one_notification_and_saves_before_reload(
     fs::write(&path, RUNTIME_CONFIG).unwrap();
     fs::write(
         directory.path().join("dict-sources.toml"),
-        include_str!("../../installer/dict-sources.example.toml"),
+        crate::config::DEFAULT_DICT_SOURCES,
     )
     .unwrap();
     for (target, key) in [("us", "en"), ("ru", "ru")] {

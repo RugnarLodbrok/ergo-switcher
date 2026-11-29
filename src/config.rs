@@ -11,6 +11,9 @@ use crate::hotkeys::{Hotkey, HotkeyField, Hotkeys, Modifiers};
 
 const CONFIG_DIRECTORY: &str = ".config/true-switcher";
 const CONFIG_FILE: &str = "config.toml";
+pub(crate) const DICT_SOURCES_FILE: &str = "dict-sources.toml";
+pub(crate) const DEFAULT_CONFIG: &str = include_str!("config/defaults.toml");
+pub(crate) const DEFAULT_DICT_SOURCES: &str = include_str!("config/dict-sources.defaults.toml");
 const GENERAL_SECTION: &str = "general";
 const LOG_LEVEL_KEY: &str = "log_level";
 const HOTKEYS_SECTION: &str = "hotkeys";
@@ -499,9 +502,42 @@ fn set_new_dictionary(table: &mut dyn TableLike, target: &str, path: &str) {
 }
 
 pub fn load() -> Result<(Configuration, ConfigurationFile), String> {
-    let path =
-        config_path().ok_or_else(|| "Cannot find user configuration: HOME is unset".to_owned())?;
-    load_from(&path)
+    load_from(&config_path()?)
+}
+
+pub(crate) fn load_for_startup() -> Result<(Configuration, ConfigurationFile), String> {
+    load_for_startup_from(&config_path()?)
+}
+
+fn load_for_startup_from(path: &Path) -> Result<(Configuration, ConfigurationFile), String> {
+    let config_result = initialize_file(path, DEFAULT_CONFIG);
+    let sources_path = path.with_file_name(DICT_SOURCES_FILE);
+    if let Err(error) = initialize_file(&sources_path, DEFAULT_DICT_SOURCES) {
+        log::warn!("Cannot initialize {}: {error}", sources_path.display());
+    }
+    config_result.map_err(|error| format!("Cannot initialize {}: {error}", path.display()))?;
+    load_from(path)
+}
+
+fn initialize_file(path: &Path, contents: &str) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => return Err(io::ErrorKind::IsADirectory.into()),
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    let directory = path
+        .parent()
+        .expect("configuration path includes a directory");
+    fs::create_dir_all(directory)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    temporary.write_all(contents.as_bytes())?;
+    match temporary.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.error),
+    }
 }
 
 pub(crate) fn load_from(path: &Path) -> Result<(Configuration, ConfigurationFile), String> {
@@ -585,8 +621,10 @@ fn validate_config_paths(document: &DocumentMut) -> Result<(), String> {
     Ok(())
 }
 
-fn config_path() -> Option<PathBuf> {
-    env::var_os("HOME").map(|home| PathBuf::from(home).join(CONFIG_DIRECTORY).join(CONFIG_FILE))
+fn config_path() -> Result<PathBuf, String> {
+    env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(CONFIG_DIRECTORY).join(CONFIG_FILE))
+        .ok_or_else(|| "Cannot find user configuration: HOME is unset".to_owned())
 }
 
 #[cfg(test)]
@@ -595,8 +633,103 @@ mod tests {
     use evdev::KeyCode;
 
     #[test]
-    fn installer_template_matches_config_defaults() {
-        let config = from_contents(include_str!("../installer/config.example.toml")).unwrap();
+    fn startup_creates_config_directory_and_loads_embedded_defaults() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(CONFIG_DIRECTORY).join(CONFIG_FILE);
+        let sources = path.with_file_name(DICT_SOURCES_FILE);
+
+        assert!(load_from(&path).is_err());
+        assert!(!path.parent().unwrap().exists());
+
+        let (config, _) = load_for_startup_from(&path).unwrap();
+        assert_eq!(config.hotkeys(), Hotkeys::default());
+        assert!(!config.general.auto_switch);
+        assert_eq!(fs::read_to_string(path).unwrap(), DEFAULT_CONFIG);
+        assert_eq!(fs::read_to_string(sources).unwrap(), DEFAULT_DICT_SOURCES);
+    }
+
+    #[test]
+    fn startup_fills_partial_config_directory_and_preserves_existing_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(CONFIG_FILE);
+        let sources = path.with_file_name(DICT_SOURCES_FILE);
+        let custom_sources = "# Custom sources\n";
+        fs::write(&sources, custom_sources).unwrap();
+
+        load_for_startup_from(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), DEFAULT_CONFIG);
+        assert_eq!(fs::read_to_string(&sources).unwrap(), custom_sources);
+
+        let custom_config = "hotkeys.switch_key = 'KEY_F12'\n";
+        fs::write(&path, custom_config).unwrap();
+        load_for_startup_from(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), custom_config);
+        assert_eq!(fs::read_to_string(&sources).unwrap(), custom_sources);
+
+        fs::remove_file(&sources).unwrap();
+        let (config, _) = load_for_startup_from(&path).unwrap();
+        assert_eq!(config.hotkeys().switch, Hotkey::plain(KeyCode::KEY_F12));
+        assert_eq!(fs::read_to_string(path).unwrap(), custom_config);
+        assert_eq!(fs::read_to_string(sources).unwrap(), DEFAULT_DICT_SOURCES);
+    }
+
+    #[test]
+    fn startup_creates_sources_even_when_main_config_is_invalid() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(CONFIG_FILE);
+        let invalid = "[";
+        fs::write(&path, invalid).unwrap();
+
+        let error = load_for_startup_from(&path).err().unwrap();
+        assert!(error.contains(&path.display().to_string()), "{error}");
+        assert!(error.contains("Invalid configuration"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+        assert_eq!(
+            fs::read_to_string(path.with_file_name(DICT_SOURCES_FILE)).unwrap(),
+            DEFAULT_DICT_SOURCES
+        );
+    }
+
+    #[test]
+    fn startup_reports_main_config_initialization_error() {
+        let home = tempfile::tempdir().unwrap();
+        let blocked = home.path().join(CONFIG_DIRECTORY);
+        fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+        fs::write(&blocked, "blocks config directory").unwrap();
+        let path = blocked.join(CONFIG_FILE);
+
+        let cause = fs::symlink_metadata(&path).unwrap_err();
+        assert_eq!(cause.kind(), io::ErrorKind::NotADirectory);
+        let error = load_for_startup_from(&path).err().unwrap();
+        assert_eq!(
+            error,
+            format!("Cannot initialize {}: {cause}", path.display())
+        );
+    }
+
+    #[test]
+    fn startup_logs_sources_initialization_error_and_loads_main_config() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(CONFIG_FILE);
+        let sources = path.with_file_name(DICT_SOURCES_FILE);
+        fs::create_dir(&sources).unwrap();
+
+        let (result, logs) = crate::test_logging::capture(|| load_for_startup_from(&path));
+        assert!(result.is_ok());
+        assert_eq!(
+            logs,
+            [format!(
+                "Cannot initialize {}: {}",
+                sources.display(),
+                io::ErrorKind::IsADirectory
+            )]
+        );
+        assert!(sources.is_dir());
+    }
+
+    #[test]
+    fn embedded_template_matches_config_defaults() {
+        let config = from_contents(DEFAULT_CONFIG).unwrap();
         let general = GeneralConfiguration::default();
         let heuristics = HeuristicsConfiguration::default();
 
@@ -740,8 +873,8 @@ mod tests {
     }
 
     #[test]
-    fn installer_template_explicitly_disables_punctuation_split_scoring() {
-        let contents = include_str!("../installer/config.example.toml");
+    fn embedded_template_explicitly_disables_punctuation_split_scoring() {
+        let contents = DEFAULT_CONFIG;
         let (config, document) = parse_configuration(contents).unwrap();
         assert_eq!(
             document[HEURISTICS_SECTION]["punctuation_split_scoring"].as_bool(),

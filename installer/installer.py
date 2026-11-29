@@ -17,10 +17,6 @@ ERROR_ICON_NAME = 'icon_error.svg'
 ERROR_ICON = ICON.parent / ERROR_ICON_NAME
 SYSTEM_UNIT = Path('/etc/systemd/system/true-switcher.service')
 USER_UNIT = Path.home() / '.config/systemd/user/true-switcher-session.service'
-USER_CONFIG = Path.home() / '.config/true-switcher/config.toml'
-CONFIG_TEMPLATE = Path(__file__).resolve().with_name('config.example.toml')
-DICT_SOURCES_TEMPLATE = CONFIG_TEMPLATE.with_name('dict-sources.example.toml')
-DICT_SOURCES_NAME = 'dict-sources.toml'
 POLKIT = Path('/etc/polkit-1/rules.d/49-true-switcher.rules')
 SYSTEM_NAME = 'true-switcher.service'
 USER_NAME = 'true-switcher-session.service'
@@ -110,24 +106,6 @@ def _preflight() -> bool:
     return _policy_available()
 
 
-def _ensure_user_config() -> None:
-    _copy_config_template(CONFIG_TEMPLATE, USER_CONFIG)
-    _copy_config_template(DICT_SOURCES_TEMPLATE, USER_CONFIG.with_name(DICT_SOURCES_NAME))
-
-
-def _copy_config_template(template: Path, destination: Path) -> None:
-    if os.path.lexists(destination):
-        return
-    contents = template.read_bytes()
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with destination.open('xb') as config:
-            config.write(contents)
-    except FileExistsError:
-        return
-    print(f'created user config {destination}')
-
-
 def _contents() -> tuple:
     user = pwd.getpwuid(os.getuid()).pw_name
     if any(c in user for c in '\n\r%'):
@@ -201,7 +179,6 @@ If either command fails or reports a label mismatch, resolve the issue before re
 
 def _install() -> None:
     policy = _preflight()
-    _ensure_user_config()
     skip = os.environ.get('TRUE_SWITCHER_INSTALL_SELINUX_SKIP') == '1'
     created = []
     enable_attempted = False

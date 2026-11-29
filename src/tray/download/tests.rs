@@ -193,7 +193,15 @@ fn rejects_layout_count_and_missing_first_variant_mapping_before_http() {
         .to_string();
     assert!(error.contains("No dictionary mapping for us"));
     assert!(error.contains("dvorak"));
-    assert!(error.contains(&config.directory().join(SOURCES_FILE).display().to_string()));
+    assert!(
+        error.contains(
+            &config
+                .directory()
+                .join(DICT_SOURCES_FILE)
+                .display()
+                .to_string()
+        )
+    );
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         io::ErrorKind::WouldBlock
@@ -204,7 +212,7 @@ fn rejects_layout_count_and_missing_first_variant_mapping_before_http() {
 #[test]
 fn maps_an_exact_first_variant_before_falling_back_to_its_base() {
     let source = source("first", "https://example.test/{key}_full.txt".into());
-    let sources_path = Path::new(SOURCES_FILE);
+    let sources_path = Path::new(DICT_SOURCES_FILE);
     let exact = Download::plan(&source, &Layout::new("us", "rus", "", ""), sources_path).unwrap();
     let fallback =
         Download::plan(&source, &Layout::new("us", "dvorak", "", ""), sources_path).unwrap();
@@ -221,7 +229,7 @@ fn requires_absolute_http_urls_and_keeps_query_out_of_the_filename() {
 
     let layout = Layout::new("us", "", "", "");
     let source = source("first", "https://example.test/{key}.txt?download=1".into());
-    let download = Download::plan(&source, &layout, Path::new(SOURCES_FILE)).unwrap();
+    let download = Download::plan(&source, &layout, Path::new(DICT_SOURCES_FILE)).unwrap();
     assert_eq!(download.url.query(), Some("download=1"));
     assert_eq!(download.path, Path::new("dicts/first/us/en.txt"));
 }
@@ -246,7 +254,15 @@ fn reports_http_and_format_errors_without_altering_the_config_or_caching_invalid
             .to_string();
         assert!(error.contains(message), "{error}");
         if status.starts_with("404") {
-            assert!(error.contains(&config.directory().join(SOURCES_FILE).display().to_string()));
+            assert!(
+                error.contains(
+                    &config
+                        .directory()
+                        .join(DICT_SOURCES_FILE)
+                        .display()
+                        .to_string()
+                )
+            );
         }
         worker.join().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), BASE_CONFIG);

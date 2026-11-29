@@ -13,11 +13,10 @@ use ureq::tls::{RootCerts, TlsConfig};
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{Fd, OwnedObjectPath, OwnedValue};
 
-use crate::config::ConfigurationFile;
+use crate::config::{ConfigurationFile, DICT_SOURCES_FILE};
 use crate::dictionary::DICTIONARY_COUNT;
 use crate::layout::Layout;
 
-pub(super) const SOURCES_FILE: &str = "dict-sources.toml";
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const OPEN_URI: &str = "org.freedesktop.portal.OpenURI";
@@ -369,7 +368,7 @@ fn connect(
     let layouts = active_layouts()?;
     let selected = distinct_layouts(&layouts);
     check_count(selected.len())?;
-    let sources_path = config.directory().join(SOURCES_FILE);
+    let sources_path = config.directory().join(DICT_SOURCES_FILE);
     let downloads = selected
         .into_iter()
         .map(|layout| Download::plan(source, layout, &sources_path))

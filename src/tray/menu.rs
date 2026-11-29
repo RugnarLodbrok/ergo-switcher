@@ -6,7 +6,8 @@ use std::thread;
 use super::download::{self, ActiveLayouts, DownloadSlot};
 use super::download_menu::{Action, DOWNLOAD_MENU_ID, DownloadMenu};
 use crate::config::{
-    Configuration, ConfigurationFile, LOG_LEVELS, RuntimeSetting, RuntimeSettings,
+    Configuration, ConfigurationFile, DICT_SOURCES_FILE, LOG_LEVELS, RuntimeSetting,
+    RuntimeSettings,
 };
 use crate::dictionary::DICTIONARY_COUNT;
 use crate::hotkeys::{Hotkey, HotkeyField, Hotkeys, RecordingRequest};
@@ -114,7 +115,7 @@ impl RuntimeMenu {
             }),
             download_menu: (!is_dictionary_pair_loaded).then(|| {
                 Mutex::new(DownloadMenu::new(
-                    config_file.directory().join(download::SOURCES_FILE),
+                    config_file.directory().join(DICT_SOURCES_FILE),
                 ))
             }),
             config_file: Arc::new(config_file),

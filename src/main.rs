@@ -112,7 +112,7 @@ fn prepare_configuration() -> Result<
     ),
     String,
 > {
-    config::load().and_then(|(config, file)| {
+    config::load_for_startup().and_then(|(config, file)| {
         let learned = learned_rules::LearnedRules::load(file.learned_rules_path())
             .map_err(|error| format!("Configuration: {error}"))?;
         switch_rules::AutoSwitch::new(&config, file.directory(), learned)

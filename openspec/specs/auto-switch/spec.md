@@ -341,7 +341,7 @@ True Switcher SHALL учитывать сохранённые примеры п�
 
 ### Requirement: Конфигурация начальной пунктуации
 
-True Switcher SHALL принимать необязательный regex `punctuation` в секции `[heuristics]` файла `config.toml`. Regex SHALL задавать набор одиночных Unicode-символов с помощью литералов, классов, группировки и альтернатив. Для блокировки и краевой обрезки True Switcher SHALL распознавать серии таких символов. Значение по умолчанию в коде и `installer/config.example.toml` SHALL быть `` '[`~<>\p{P}]' `` в TOML. Пустая строка SHALL отключать блокировку, границы по `strong pnt` и оценку пунктуации. Некорректный шаблон SHALL вызывать ошибку с указанием `punctuation`.
+True Switcher SHALL принимать необязательный regex `punctuation` в секции `[heuristics]` файла `config.toml`. Regex SHALL задавать набор одиночных Unicode-символов с помощью литералов, классов, группировки и альтернатив. Для блокировки и краевой обрезки True Switcher SHALL распознавать серии таких символов. Значение по умолчанию в коде и `src/config/defaults.toml` SHALL быть `` '[`~<>\p{P}]' `` в TOML. Пустая строка SHALL отключать блокировку, границы по `strong pnt` и оценку пунктуации. Некорректный шаблон SHALL вызывать ошибку с указанием `punctuation`.
 
 #### Scenario: Параметр отсутствует
 
@@ -730,7 +730,7 @@ True Switcher SHALL печатать дельта-скор, затем `=` и р
 
 ### Requirement: Настройка нижней границы словарного скора
 
-True Switcher SHALL принимать необязательный числовой параметр `ambiguity_score_floor` в секции `[heuristics]` файла `config.toml`. Значение SHALL быть конечным и неположительным. Шаблон `installer/config.example.toml` SHALL показывать параметр в комментарии и описывать поведение при отсутствии ключа.
+True Switcher SHALL принимать необязательный числовой параметр `ambiguity_score_floor` в секции `[heuristics]` файла `config.toml`. Значение SHALL быть конечным и неположительным. Шаблон `src/config/defaults.toml` SHALL показывать параметр в комментарии и описывать поведение при отсутствии ключа.
 
 #### Scenario: Свой порог
 

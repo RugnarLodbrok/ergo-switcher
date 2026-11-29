@@ -39,7 +39,7 @@ threshold = 15.0
 
 # Lower delta-score bound for marking a word ambiguous.
 # If omitted, uses the negative of threshold.
-ambiguity_score_floor = -5
+# ambiguity_score_floor = -5
 
 # Skip dictionary entries whose word matches this entire regex.
 # An empty string keeps entries of any case. Use '.*\p{Lu}.*' to skip words containing uppercase letters.

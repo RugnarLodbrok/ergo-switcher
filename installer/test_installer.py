@@ -68,53 +68,6 @@ class QdbusTests(unittest.TestCase):
                 self._find(str(service_directory))
 
 
-class UserConfigTests(unittest.TestCase):
-    def setUp(self) -> None:
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.path = Path(directory.name) / 'config' / 'config.toml'
-        self.missing_template = Path(directory.name) / 'missing.toml'
-        self.sources = self.path.with_name(installer.DICT_SOURCES_NAME)
-
-    def test_copies_the_template_verbatim(self) -> None:
-        with patch.object(installer, 'USER_CONFIG', self.path), patch('builtins.print'):
-            installer._ensure_user_config()
-        self.assertEqual(self.path.read_bytes(), installer.CONFIG_TEMPLATE.read_bytes())
-        self.assertEqual(self.sources.read_bytes(), installer.DICT_SOURCES_TEMPLATE.read_bytes())
-
-    def test_keeps_existing_config_without_reading_the_template(self) -> None:
-        original = b'switch_key = "KEY_F12"\n'
-        self.path.parent.mkdir()
-        self.path.write_bytes(original)
-        with patch.object(installer, 'USER_CONFIG', self.path), \
-                patch.object(installer, 'CONFIG_TEMPLATE', self.missing_template):
-            installer._ensure_user_config()
-        self.assertEqual(self.path.read_bytes(), original)
-        self.assertEqual(self.sources.read_bytes(), installer.DICT_SOURCES_TEMPLATE.read_bytes())
-
-    def test_keeps_existing_dictionary_sources(self) -> None:
-        original = b'# Custom dictionary sources\n'
-        self.path.parent.mkdir()
-        self.sources.write_bytes(original)
-        with patch.object(installer, 'USER_CONFIG', self.path), \
-                patch.object(installer, 'DICT_SOURCES_TEMPLATE', self.missing_template), \
-                patch('builtins.print'):
-            installer._ensure_user_config()
-        self.assertEqual(self.sources.read_bytes(), original)
-
-
-    def test_missing_template_aborts_install_before_creating_config(self) -> None:
-        with patch.object(installer, 'USER_CONFIG', self.path), \
-                patch.object(installer, 'CONFIG_TEMPLATE', self.missing_template), \
-                patch.object(installer, '_preflight', return_value=False), \
-                patch.object(installer, '_install_file') as install_file:
-            with self.assertRaises(FileNotFoundError) as raised:
-                installer._install()
-        self.assertEqual(raised.exception.filename, str(self.missing_template))
-        self.assertFalse(self.path.exists())
-        install_file.assert_not_called()
-
-
 class TrayInstallationTests(unittest.TestCase):
     def test_only_explicit_restart_exit_status_forces_restart(self) -> None:
         system, *_ = installer._contents()
@@ -123,9 +76,13 @@ class TrayInstallationTests(unittest.TestCase):
         self.assertNotIn('\nRestart=always\n', system)
         self.assertNotIn('\nRestart=on-success\n', system)
 
+    def test_session_unit_starts_the_installed_binary_via_the_system_unit(self) -> None:
+        system, session, _ = installer._contents()
+        self.assertIn(f'\nExecStart=systemctl --system start {installer.SYSTEM_NAME}\n', session)
+        self.assertIn(f'\nExecStart={installer.BINARY}\n', system)
+
     def test_installs_icon_with_service_files(self) -> None:
         with patch.object(installer, '_preflight', return_value=False), \
-                patch.object(installer, '_ensure_user_config'), \
                 patch.object(installer, '_install_file') as install_file, \
                 patch.object(installer, '_run'), \
                 patch.object(installer, '_systemctl'), \
@@ -135,15 +92,17 @@ class TrayInstallationTests(unittest.TestCase):
         install_file.assert_any_call(installer.ROOT / 'icon' / installer.ICON_NAME, installer.ICON, True)
         install_file.assert_any_call(installer.ROOT / 'icon' / installer.ERROR_ICON_NAME, installer.ERROR_ICON, True)
 
-    def test_starts_session_after_enabling_autostart(self) -> None:
-        with patch.object(installer, '_preflight', return_value=False), \
-                patch.object(installer, '_ensure_user_config'), \
+    def test_starts_session_after_enabling_autostart_on_a_clean_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as home, \
+                patch.dict(os.environ, {'HOME': home}), \
+                patch.object(installer, '_preflight', return_value=False), \
                 patch.object(installer, '_install_file'), \
                 patch.object(installer, '_run'), \
                 patch.object(installer, '_systemctl') as systemctl, \
                 patch.object(installer, '_instructions'), \
                 patch('builtins.print'):
             installer._install()
+            self.assertFalse((Path(home) / '.config/true-switcher').exists())
         self.assertEqual(systemctl.call_args_list[-5:], [
             call('enable', installer.USER_NAME, user=True),
             call('is-enabled', installer.USER_NAME, user=True),
@@ -161,7 +120,6 @@ class TrayInstallationTests(unittest.TestCase):
             return completed
 
         with patch.object(installer, '_preflight', return_value=False), \
-                patch.object(installer, '_ensure_user_config'), \
                 patch.object(installer, '_install_file'), \
                 patch.object(installer, '_run', return_value=completed) as run, \
                 patch.object(installer, '_systemctl', side_effect=systemctl) as control, \
@@ -175,13 +133,18 @@ class TrayInstallationTests(unittest.TestCase):
 
     def test_removes_icon_without_removing_user_config(self) -> None:
         completed = subprocess.CompletedProcess([], 0, '', '')
+        config_directory = Path.home() / '.config/true-switcher'
         with patch.object(installer, '_path_exists', return_value=True), \
                 patch.object(installer, '_run', return_value=completed) as run, \
                 patch('builtins.print'):
             installer._uninstall()
         run.assert_any_call(['sudo', 'rm', '-f', '--', str(installer.ICON)], check=False)
-        for call in run.call_args_list:
-            self.assertNotIn(str(installer.USER_CONFIG), call.args[0])
+        for invocation in run.call_args_list:
+            args = invocation.args[0]
+            if 'rm' in args:
+                destination = Path(args[-1])
+                self.assertNotEqual(destination, config_directory)
+                self.assertNotIn(config_directory, destination.parents)
 
     def test_rolls_back_icon_if_later_installation_fails(self) -> None:
         def install_file(source: Path, destination: Path, privileged: bool) -> None:
@@ -190,7 +153,6 @@ class TrayInstallationTests(unittest.TestCase):
 
         completed = subprocess.CompletedProcess([], 0, '', '')
         with patch.object(installer, '_preflight', return_value=False), \
-                patch.object(installer, '_ensure_user_config'), \
                 patch.object(installer, '_install_file', side_effect=install_file), \
                 patch.object(installer, '_run', return_value=completed) as run, \
                 patch('builtins.print'):

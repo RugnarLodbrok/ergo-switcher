@@ -136,12 +136,8 @@ mod tests {
     #[test]
     fn menu_checks_distinct_targets_and_allows_multiple_variants_of_one_target() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join(download::SOURCES_FILE);
-        fs::write(
-            &path,
-            include_str!("../../installer/dict-sources.example.toml"),
-        )
-        .unwrap();
+        let path = directory.path().join(crate::config::DICT_SOURCES_FILE);
+        fs::write(&path, crate::config::DEFAULT_DICT_SOURCES).unwrap();
         let mut menu = DownloadMenu::new(path);
         let us = Layout::new("us", "", "", "");
         let dvorak = Layout::new("us", "dvorak", "", "");
