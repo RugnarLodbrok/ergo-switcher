@@ -357,7 +357,7 @@ fn edit_hotkeys_menu_displays_assignments_and_requests_recording_for_each_row() 
         [
             "Switch\tF12",
             "Teach modifier\tShift",
-            "Toggle auto-switch\tAlt+Pause",
+            "Pause/unpause\tAlt+Pause",
         ]
     );
     for (row, expected) in rows.iter().zip([
@@ -603,6 +603,8 @@ fn recording_replaces_one_notification_for_preview_success_failure_and_conflict(
     );
 
     let (request, start) = test.start(&mut editor, HotkeyField::AutoSwitch);
+    assert_eq!(start.title, "Pause/unpause");
+    assert_eq!(start.body, "<b>Press a key or shortcut…</b>\nEsc to cancel");
     editor
         .update(
             request,
@@ -710,19 +712,15 @@ fn export_runtime_menu_with_events(
 
 fn start_input(
     events: InputEvents,
-    mut settings: RuntimeSettings,
+    settings: RuntimeSettings,
 ) -> thread::JoinHandle<ShutdownReason> {
     thread::spawn(move || {
-        loop {
-            match events.wait(Some(Instant::now() + TEST_TIMEOUT)).unwrap() {
-                Some(InputEventMessage::ToggleSetting(setting, reply)) => {
-                    settings.toggle(setting);
-                    reply.send(settings).unwrap();
-                }
-                Some(InputEventMessage::Shutdown(reason)) => return reason,
-                _ => panic!("Expected a setting change or shutdown"),
-            }
-        }
+        crate::input::tests::run_runtime_settings(
+            events,
+            settings,
+            crate::sound::Sound::test_channel().0,
+            TrayEvents::new().0,
+        )
     })
 }
 
@@ -749,10 +747,7 @@ fn runtime_menu_applies_toggles_and_checks_layout_count_again_on_click() {
     )
     .unwrap();
     assert!(menu_property::<bool>(&menu, 3, "enabled"));
-    assert_eq!(
-        menu_property::<String>(&menu, 3, "label"),
-        "Auto-switch\tAlt+Pause"
-    );
+    assert_eq!(menu_property::<String>(&menu, 3, "label"), "Auto-switch");
     let mut updates = menu.receive_signal("ItemsPropertiesUpdated").unwrap();
     count.store(3, Ordering::Relaxed);
     click(&menu, 3);
@@ -769,7 +764,7 @@ fn runtime_menu_applies_toggles_and_checks_layout_count_again_on_click() {
     assert_eq!(menu_property::<i32>(&menu, 3, "toggle-state"), 0);
     assert_eq!(
         menu_property::<String>(&menu, 3, "label"),
-        "Auto-switch (requires at most two KDE layouts)\tAlt+Pause"
+        "Auto-switch (requires at most two KDE layouts)"
     );
 
     count.store(2, Ordering::Relaxed);
@@ -797,69 +792,151 @@ fn runtime_menu_applies_toggles_and_checks_layout_count_again_on_click() {
     assert_eq!(input.join().unwrap(), ShutdownReason::Stop);
 }
 
+fn send_pause_hotkey(sender: &InputEventSender) {
+    use evdev::{EventType, InputEvent, KeyCode as K};
+
+    for (key, value) in [
+        (K::KEY_LEFTALT, 1),
+        (K::KEY_PAUSE, 1),
+        (K::KEY_PAUSE, 0),
+        (K::KEY_LEFTALT, 0),
+    ] {
+        assert!(sender.send(InputEventMessage::Keyboard(
+            0,
+            InputEvent::new(EventType::KEY.0, key.0, value),
+        )));
+    }
+}
+
 #[test]
-fn keyboard_auto_switch_updates_menu_and_saves_only_auto_switch() {
+fn manual_pause_menu_tracks_hotkey_click_reconnect_and_reload() {
     use crate::sound::{Signal, Sound};
+    use menu::MANUAL_PAUSE_ID;
 
     let bus = TestBus::start();
     let tray = bus.connect();
     let client = bus.connect();
-    let notifications = bus.connect();
-    let (notice, notices) = mpsc::channel();
-    notifications
-        .object_server()
-        .at(NOTIFICATIONS_PATH, Notifications(notice))
-        .unwrap();
-    notifications.request_name(NOTIFICATIONS).unwrap();
-    let (sender, events) = InputEvents::new();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.toml");
     let original =
         format!("{RUNTIME_CONFIG}general.pattern_switch = true\ngeneral.auto_switch = true\n");
     fs::write(&path, &original).unwrap();
-    let count = Arc::new(AtomicUsize::new(3));
-    let settings = export_runtime_menu(&tray, sender, &path, true, {
-        let count = count.clone();
-        move || Ok(count.load(Ordering::Relaxed))
-    });
-    let (sound, signals) = Sound::test_channel();
-    let input =
-        thread::spawn(move || crate::input::tests::run_runtime_settings(events, settings, sound));
-    let menu = Proxy::new(
-        &client,
-        tray.unique_name().unwrap().as_str(),
-        MENU_PATH,
-        MENU_INTERFACE,
-    )
-    .unwrap();
-    assert!(signals.try_recv().is_err());
-    let mut updates = menu.receive_signal("ItemsPropertiesUpdated").unwrap();
-    menu::Menu::toggle_auto_switch(&tray).unwrap();
-    updates.next().unwrap();
-    assert_eq!(signals.try_recv().unwrap(), Signal::AutoSwitchDisabled);
-    assert_eq!(menu_property::<i32>(&menu, 3, "toggle-state"), 0);
-    let disabled = original.replace("general.auto_switch = true", "general.auto_switch = false");
-    assert_eq!(fs::read_to_string(&path).unwrap(), disabled);
-    menu::Menu::toggle_auto_switch(&tray).unwrap();
-    assert_eq!(
-        notices.recv_timeout(TEST_TIMEOUT).unwrap().1,
-        "Auto-switch requires at most two KDE layouts."
+    let (sender, events) = InputEvents::new();
+    let (tray_events, changes) = TrayEvents::new();
+    let settings = export_runtime_menu_with_events(
+        &tray,
+        sender.clone(),
+        tray_events.clone(),
+        &path,
+        true,
+        || Ok(2),
     );
-    assert_eq!(fs::read_to_string(&path).unwrap(), disabled);
+    let (sound, signals) = Sound::test_channel();
+    let runtime_sound = sound.clone();
+    let input = thread::spawn(move || {
+        crate::input::tests::run_runtime_settings(events, settings, runtime_sound, tray_events)
+    });
+    let connect_menu = |tray: &Connection| {
+        Proxy::new_owned(
+            client.clone(),
+            tray.unique_name().unwrap().to_string(),
+            MENU_PATH,
+            MENU_INTERFACE,
+        )
+        .unwrap()
+    };
+    let click_silently = |menu: &Proxy<'_>, id| {
+        click(menu, id);
+        assert!(signals.try_recv().is_err());
+    };
+    let menu = connect_menu(&tray);
+    let assert_pause = |menu: &Proxy<'_>, is_paused: bool| {
+        assert_eq!(
+            menu_property::<i32>(menu, MANUAL_PAUSE_ID, "toggle-state"),
+            i32::from(is_paused)
+        );
+        for id in [3, 4] {
+            assert_eq!(menu_property::<bool>(menu, id, "enabled"), !is_paused);
+            assert_eq!(menu_property::<i32>(menu, id, "toggle-state"), 1);
+        }
+    };
+    assert!(sender.send(InputEventMessage::MouseMoved(Instant::now())));
+    let exported = tray
+        .object_server()
+        .interface::<_, menu::Menu>(MENU_PATH)
+        .unwrap()
+        .get()
+        .clone();
+    exported.refresh_manual_pause().unwrap();
+    assert_pause(&menu, false);
     assert!(signals.try_recv().is_err());
-    count.store(2, Ordering::Relaxed);
-    menu::Menu::toggle_auto_switch(&tray).unwrap();
-    assert_eq!(signals.try_recv().unwrap(), Signal::AutoSwitchEnabled);
-    assert_eq!(menu_property::<i32>(&menu, 3, "toggle-state"), 1);
+
+    send_pause_hotkey(&sender);
+    assert!(matches!(
+        changes.recv_timeout(TEST_TIMEOUT),
+        Ok(TrayEvent::ManualPauseChanged)
+    ));
+    assert_eq!(signals.try_recv().unwrap(), Signal::AutoSwitchDisabled);
+    for id in [3, 4] {
+        assert!(menu_property::<bool>(&menu, id, "enabled"));
+        click_silently(&menu, id);
+        assert_eq!(menu_property::<i32>(&menu, id, "toggle-state"), 1);
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    let mut updates = menu.receive_signal("ItemsPropertiesUpdated").unwrap();
+    menu::Menu::publish_manual_pause(&tray).unwrap();
+    let update = updates.next().unwrap();
+    type Updates = (Vec<(i32, menu::Properties)>, Vec<(i32, Vec<String>)>);
+    let (updated, _): Updates = update.body().deserialize().unwrap();
+    assert_eq!(
+        updated.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        [3, 4, MANUAL_PAUSE_ID]
+    );
+    assert_pause(&menu, true);
+    click_silently(&menu, MANUAL_PAUSE_ID);
+    assert_pause(&menu, false);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    click_silently(&menu, MANUAL_PAUSE_ID);
+    assert_pause(&menu, true);
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
 
-    click(&menu, 3);
-    assert_eq!(signals.try_recv().unwrap(), Signal::AutoSwitchDisabled);
-    click(&menu, 3);
+    // Change Input while the tray has not processed the hotkey notification.
+    send_pause_hotkey(&sender);
+    assert!(matches!(
+        changes.recv_timeout(TEST_TIMEOUT),
+        Ok(TrayEvent::ManualPauseChanged)
+    ));
     assert_eq!(signals.try_recv().unwrap(), Signal::AutoSwitchEnabled);
-    click(&menu, 4);
-    assert!(signals.try_recv().is_err());
+    let reconnected = bus.connect();
+    export_runtime(&reconnected, &exported).unwrap();
+    let menu = connect_menu(&reconnected);
+    assert_pause(&menu, false);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    for id in [3, 4] {
+        click_silently(&menu, id);
+    }
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{RUNTIME_CONFIG}general.pattern_switch = false\ngeneral.auto_switch = false\n")
+    );
+    for id in [3, 4] {
+        click_silently(&menu, id);
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    click_silently(&menu, MANUAL_PAUSE_ID);
+    click(&menu, 1);
+    assert_eq!(input.join().unwrap(), ShutdownReason::Restart);
 
+    let reloaded = bus.connect();
+    let (sender, events) = InputEvents::new();
+    let settings = export_runtime_menu(&reloaded, sender, &path, true, || Ok(2));
+    let input = thread::spawn(move || {
+        crate::input::tests::run_runtime_settings(events, settings, sound, TrayEvents::new().0)
+    });
+    menu::Menu::publish_manual_pause(&reloaded).unwrap();
+    let menu = connect_menu(&reloaded);
+    assert_pause(&menu, false);
+    assert!(signals.try_recv().is_err());
     click(&menu, 2);
     assert_eq!(input.join().unwrap(), ShutdownReason::Stop);
 }
@@ -910,7 +987,7 @@ fn saving_hotkeys_reloads_successes_and_keeps_failed_changes_for_the_session() {
 }
 
 #[test]
-fn reassigning_auto_switch_publishes_both_labels_even_if_saving_fails() {
+fn reassigning_manual_pause_updates_both_labels_through_save_and_reload() {
     use crate::hotkeys::HotkeyField;
 
     let bus = TestBus::start();
@@ -951,8 +1028,8 @@ fn reassigning_auto_switch_publishes_both_labels_even_if_saving_fails() {
         assert!(removed.is_empty());
         assert_eq!(updated.len(), 2);
         for ((id, properties), (expected_id, label)) in updated.into_iter().zip([
-            (22, "Toggle auto-switch\tCtrl+F9"),
-            (3, "Auto-switch\tCtrl+F9"),
+            (22, "Pause/unpause\tCtrl+F9"),
+            (menu::MANUAL_PAUSE_ID, "Pause/unpause\tCtrl+F9"),
         ]) {
             assert_eq!(id, expected_id);
             assert_eq!(<&str>::try_from(&properties["label"]).unwrap(), label);
@@ -969,7 +1046,27 @@ fn reassigning_auto_switch_publishes_both_labels_even_if_saving_fails() {
             );
         } else {
             assert_eq!(fs::read_to_string(&path).unwrap(), "invalid TOML");
+            fs::write(&path, RUNTIME_CONFIG).unwrap();
         }
+        let reloaded = bus.connect();
+        let (sender, _events) = InputEvents::new();
+        export_runtime_menu(&reloaded, sender, &path, is_pair_loaded, || Ok(2));
+        let menu = Proxy::new(
+            &client,
+            reloaded.unique_name().unwrap().as_str(),
+            MENU_PATH,
+            MENU_INTERFACE,
+        )
+        .unwrap();
+        let expected_label = if is_pair_loaded {
+            "Pause/unpause\tCtrl+F9"
+        } else {
+            "Pause/unpause\tAlt+Pause"
+        };
+        for id in [22, menu::MANUAL_PAUSE_ID] {
+            assert_eq!(menu_property::<String>(&menu, id, "label"), expected_label);
+        }
+        assert_eq!(menu_property::<String>(&menu, 3, "label"), "Auto-switch");
     }
 }
 
@@ -1007,17 +1104,27 @@ fn runtime_menu_requires_loaded_dictionaries_until_reload() {
         .unwrap();
         assert!(menu_property::<bool>(&menu, 3, "enabled"));
         let expected_label = if is_pair_configured {
-            "Auto-switch\tCtrl+F9"
+            "Pause/unpause\tCtrl+F9"
         } else {
-            "Auto-switch\tAlt+Pause"
+            "Pause/unpause\tAlt+Pause"
         };
-        assert_eq!(menu_property::<String>(&menu, 3, "label"), expected_label);
+        assert_eq!(
+            menu_property::<String>(&menu, menu::MANUAL_PAUSE_ID, "label"),
+            expected_label
+        );
+        assert_eq!(menu_property::<String>(&menu, 3, "label"), "Auto-switch");
         click(&menu, 3);
         if is_pair_configured {
             assert_eq!(menu_property::<i32>(&menu, 3, "toggle-state"), 1);
             click(&menu, 2);
             assert_eq!(input.join().unwrap(), ShutdownReason::Stop);
         } else {
+            click(&menu, menu::MANUAL_PAUSE_ID);
+            assert_eq!(
+                menu_property::<i32>(&menu, menu::MANUAL_PAUSE_ID, "toggle-state"),
+                1
+            );
+            assert!(menu_property::<bool>(&menu, 3, "enabled"));
             assert_eq!(
                 menu_property::<String>(&menu, 3, "children-display"),
                 "submenu"
@@ -1053,8 +1160,9 @@ fn sounds_submenu_lists_and_saves_independent_flags_without_playing_sound() {
     let (sender, events) = InputEvents::new();
     let settings = export_runtime_menu(&tray, sender, &path, true, || Ok(2));
     let (sound, signals) = crate::sound::Sound::test_channel();
-    let input =
-        thread::spawn(move || crate::input::tests::run_runtime_settings(events, settings, sound));
+    let input = thread::spawn(move || {
+        crate::input::tests::run_runtime_settings(events, settings, sound, TrayEvents::new().0)
+    });
     let menu = Proxy::new(
         &client,
         tray.unique_name().unwrap().as_str(),
@@ -1074,11 +1182,12 @@ fn sounds_submenu_lists_and_saves_independent_flags_without_playing_sound() {
     };
     let rows = children(&root);
     let label = |item: &menu::Layout| String::try_from(item.1["label"].clone()).unwrap();
-    assert_eq!(label(&rows[0]), "Auto-switch\tAlt+Pause");
+    assert_eq!(label(&rows[0]), "Auto-switch");
     assert_eq!(label(&rows[1]), "Pattern switch");
-    assert_eq!(label(&rows[2]), "Sounds");
-    assert_eq!(label(&rows[3]), "Log level");
-    let sounds = children(&rows[2]);
+    assert_eq!(label(&rows[2]), "Pause/unpause\tAlt+Pause");
+    assert_eq!(label(&rows[3]), "Sounds");
+    assert_eq!(label(&rows[4]), "Log level");
+    let sounds = children(&rows[3]);
     assert_eq!(
         sounds.iter().map(label).collect::<Vec<_>>(),
         [
@@ -1344,7 +1453,7 @@ fn dictionary_menu_refreshes_sources_and_dispatches_the_selected_open_actions() 
             .collect()
     };
     let auto = load(3).1;
-    assert_eq!(label(&auto), "Auto-switch\tAlt+Pause");
+    assert_eq!(label(&auto), "Auto-switch");
     let download_id = children(auto)[0].0;
     let (revision, download) = load(download_id);
     let missing = children(download);

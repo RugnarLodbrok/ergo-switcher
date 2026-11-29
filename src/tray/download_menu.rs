@@ -2,14 +2,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::download::{self, OpenTarget, Source, SourceFile};
-use super::menu::{Properties, item_properties, separator_properties, submenu_properties};
+use super::menu::{
+    MANUAL_PAUSE_ID, Properties, item_properties, separator_properties, submenu_properties,
+};
 use crate::layout::Layout;
 
 pub(super) const DOWNLOAD_MENU_ID: i32 = 15;
 const SOURCES_SEPARATOR_ID: i32 = 16;
 const OPEN_FILE_ID: i32 = 17;
 const ERROR_ID: i32 = 18;
-const FIRST_SOURCE_ID: i32 = 25;
+const FIRST_SOURCE_ID: i32 = MANUAL_PAUSE_ID + 1;
 const ITEMS_PER_SOURCE: i32 = 3;
 const OPEN_LINK_OFFSET: i32 = 1;
 const START_DOWNLOAD_OFFSET: i32 = 2;

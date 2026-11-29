@@ -176,6 +176,10 @@ impl RuntimeSettings {
 }
 
 impl RuntimeSetting {
+    pub(crate) fn is_automatic_switch(self) -> bool {
+        matches!(self, Self::AutoSwitch | Self::PatternSwitch)
+    }
+
     fn key(self) -> &'static str {
         match self {
             Self::AutoSwitch => "auto_switch",

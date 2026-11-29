@@ -10,7 +10,7 @@ log_level = "info"
 manual_switch_sound = false
 auto_switch_sound = true
 
-# Play a sound when dictionary auto-switch is enabled or disabled.
+# Play a sound when the hotkey pauses or resumes automatic switching.
 auto_switch_toggle_sound = true
 
 # Enable regex-based corrections after adding rules under [[switch_rules]].
@@ -31,7 +31,7 @@ switch_key = "KEY_PAUSE"
 # Modifiers for switch_key to remember the correction (`teach` action).
 teach_modifiers = "Shift"
 
-# Hotkey for toggling dictionary-based corrections on/off.
+# Hotkey for pausing or resuming dictionary and regex switching for this session.
 auto_switch_hotkey = "Alt+KEY_PAUSE"
 
 [heuristics]

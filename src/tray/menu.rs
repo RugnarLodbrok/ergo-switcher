@@ -34,6 +34,8 @@ const HOTKEY_ITEMS: [(i32, HotkeyField); 3] = [
 ];
 const SOUNDS_MENU_ID: i32 = 23;
 const AUTO_SWITCH_TOGGLE_SOUND_ID: i32 = 24;
+pub(super) const MANUAL_PAUSE_ID: i32 = 25;
+const MANUAL_PAUSE_LABEL: &str = "Pause/unpause";
 const SOUND_SETTING_IDS: [i32; 3] = [MANUAL_SOUND_ID, AUTO_SOUND_ID, AUTO_SWITCH_TOGGLE_SOUND_ID];
 const REVISION: u32 = 1;
 const PROTOCOL_VERSION: u32 = 3;
@@ -61,19 +63,9 @@ enum AutoSwitchAvailability {
     UnknownLayoutCount,
 }
 
-impl AutoSwitchAvailability {
-    fn unavailable_reason(self) -> &'static str {
-        match self {
-            Self::Available => "",
-            Self::MissingDictionaries => "Both dictionaries must be configured.",
-            Self::TooManyLayouts => "Auto-switch requires at most two KDE layouts.",
-            Self::UnknownLayoutCount => "Cannot read KDE layouts.",
-        }
-    }
-}
-
 struct MenuState {
     settings: RuntimeSettings,
+    is_manually_paused: bool,
     availability: AutoSwitchAvailability,
     log_level: log::LevelFilter,
     hotkeys: Hotkeys,
@@ -106,6 +98,7 @@ impl RuntimeMenu {
             tray_events,
             state: Mutex::new(MenuState {
                 settings: config.into(),
+                is_manually_paused: false,
                 availability: AutoSwitchAvailability::UnknownLayoutCount,
                 log_level: config.general.log_level,
                 hotkeys: config.hotkeys(),
@@ -143,27 +136,64 @@ impl RuntimeMenu {
         is_changed
     }
 
-    fn toggle(&self, setting: RuntimeSetting) -> zbus::fdo::Result<AutoSwitchAvailability> {
+    fn toggle(&self, setting: RuntimeSetting) -> zbus::fdo::Result<()> {
         let mut state = self.state.lock().unwrap();
         if matches!(setting, RuntimeSetting::AutoSwitch) && !state.settings.is_auto_switch {
             self.refresh_availability(&mut state);
             if state.availability != AutoSwitchAvailability::Available {
-                return Ok(state.availability);
+                return Ok(());
             }
         }
         let (reply, result) = mpsc::channel();
         self.sender
             .send(InputEventMessage::ToggleSetting(setting, reply));
-        state.settings = result
+        let settings = result
             .recv()
             .map_err(|_| zbus::fdo::Error::Failed("Input event channel closed".into()))?;
+        let Some(settings) = settings else {
+            return Ok(());
+        };
+        state.settings = settings;
         if matches!(setting, RuntimeSetting::AutoSwitch) {
             self.refresh_availability(&mut state);
         }
         if let Err(error) = self.config_file.save_setting(setting, state.settings) {
             log_save_error(error);
         }
-        Ok(AutoSwitchAvailability::Available)
+        Ok(())
+    }
+
+    fn request_manual_pause(
+        &self,
+        message: fn(mpsc::Sender<bool>) -> InputEventMessage,
+    ) -> zbus::fdo::Result<()> {
+        let (reply, result) = mpsc::channel();
+        self.sender.send(message(reply));
+        let is_manually_paused = result
+            .recv()
+            .map_err(|_| zbus::fdo::Error::Failed("Input event channel closed".into()))?;
+        self.state.lock().unwrap().is_manually_paused = is_manually_paused;
+        Ok(())
+    }
+
+    fn manual_pause_properties(&self) -> Properties {
+        let state = self.state.lock().unwrap();
+        checkmark_properties(
+            &label_with_hotkey(MANUAL_PAUSE_LABEL, state.hotkeys.auto_switch),
+            true,
+            state.is_manually_paused,
+        )
+    }
+
+    fn manual_pause_updates(&self) -> Vec<(i32, Properties)> {
+        vec![
+            (AUTO_SWITCH_ID, self.properties(RuntimeSetting::AutoSwitch)),
+            (
+                PATTERN_SWITCH_ID,
+                self.properties(RuntimeSetting::PatternSwitch),
+            ),
+            (MANUAL_PAUSE_ID, self.manual_pause_properties()),
+        ]
     }
 
     fn select_log_level(&self, id: i32, level: log::LevelFilter) -> Vec<(i32, Properties)> {
@@ -215,10 +245,7 @@ impl RuntimeMenu {
         let state = self.state.lock().unwrap();
         let is_auto_switch = matches!(setting, RuntimeSetting::AutoSwitch);
         if is_auto_switch && self.download_menu.is_some() {
-            return submenu_properties(&label_with_hotkey(
-                "Auto-switch",
-                state.hotkeys.auto_switch,
-            ));
+            return submenu_properties("Auto-switch");
         }
         let (label, is_checked) = match setting {
             RuntimeSetting::AutoSwitch => (
@@ -249,17 +276,8 @@ impl RuntimeMenu {
         let is_enabled = !is_auto_switch
             || state.settings.is_auto_switch
             || state.availability == AutoSwitchAvailability::Available;
-        let mut properties = if is_auto_switch {
-            item_properties(
-                &label_with_hotkey(label, state.hotkeys.auto_switch),
-                is_enabled,
-            )
-        } else {
-            item_properties(label, is_enabled)
-        };
-        properties.insert("toggle-type".into(), Str::from("checkmark").into());
-        properties.insert("toggle-state".into(), i32::from(is_checked).into());
-        properties
+        let is_enabled = is_enabled && !(state.is_manually_paused && setting.is_automatic_switch());
+        checkmark_properties(label, is_enabled, is_checked)
     }
 }
 
@@ -299,7 +317,7 @@ pub(super) fn hotkey_label(field: HotkeyField) -> &'static str {
     match field {
         HotkeyField::Switch => "Switch",
         HotkeyField::Teach => "Teach modifier",
-        HotkeyField::AutoSwitch => "Toggle auto-switch",
+        HotkeyField::AutoSwitch => MANUAL_PAUSE_LABEL,
     }
 }
 
@@ -318,6 +336,13 @@ pub(super) fn item_properties(label: &str, is_enabled: bool) -> Properties {
 pub(super) fn submenu_properties(label: &str) -> Properties {
     let mut properties = item_properties(label, true);
     properties.insert("children-display".into(), Str::from("submenu").into());
+    properties
+}
+
+fn checkmark_properties(label: &str, is_enabled: bool, is_checked: bool) -> Properties {
+    let mut properties = item_properties(label, is_enabled);
+    properties.insert("toggle-type".into(), Str::from("checkmark").into());
+    properties.extend(toggle_state(is_checked));
     properties
 }
 
@@ -351,34 +376,26 @@ impl Menu {
         })
     }
 
-    pub(super) fn toggle_auto_switch(connection: &zbus::blocking::Connection) -> zbus::Result<()> {
+    pub(super) fn refresh_manual_pause(&self) -> zbus::fdo::Result<()> {
+        if let Some(runtime) = &self.runtime {
+            runtime.request_manual_pause(InputEventMessage::GetManualPause)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn publish_manual_pause(
+        connection: &zbus::blocking::Connection,
+    ) -> zbus::Result<()> {
         let interface = connection
             .object_server()
             .interface::<_, Self>(super::MENU_PATH)?;
-        let (availability, update) = {
-            // Serialize the state change and its signal with DBusMenu clicks.
-            let menu = interface.get_mut();
-            let Some(runtime) = &menu.runtime else {
-                return Ok(());
-            };
-            let availability = runtime.toggle(RuntimeSetting::AutoSwitch)?;
-            let update = publish_properties(
-                connection,
-                vec![(
-                    AUTO_SWITCH_ID,
-                    runtime.properties(RuntimeSetting::AutoSwitch),
-                )],
-            );
-            (availability, update)
+        // Serialize the state change and its signal with DBusMenu clicks.
+        let menu = interface.get_mut();
+        let Some(runtime) = &menu.runtime else {
+            return Ok(());
         };
-        if availability != AutoSwitchAvailability::Available {
-            super::notify(
-                connection,
-                "Cannot enable dictionary auto-switch",
-                availability.unavailable_reason(),
-            )?;
-        }
-        update
+        menu.refresh_manual_pause()?;
+        publish_properties(connection, runtime.manual_pause_updates())
     }
 
     pub(super) fn start_hotkey_recording(&self, request: RecordingRequest) -> bool {
@@ -426,10 +443,7 @@ impl Menu {
             .0;
         let mut updates = vec![(id, runtime.hotkey_properties(field))];
         if field == HotkeyField::AutoSwitch {
-            updates.push((
-                AUTO_SWITCH_ID,
-                runtime.properties(RuntimeSetting::AutoSwitch),
-            ));
+            updates.push((MANUAL_PAUSE_ID, runtime.manual_pause_properties()));
         }
         if let Err(error) = publish_properties(connection, updates) {
             log::warn!("true-switcher: cannot update hotkey menu: {error}");
@@ -456,6 +470,7 @@ impl Menu {
             ids.extend([
                 AUTO_SWITCH_ID,
                 PATTERN_SWITCH_ID,
+                MANUAL_PAUSE_ID,
                 SOUNDS_MENU_ID,
                 LOG_LEVEL_MENU_ID,
                 LOG_SEPARATOR_ID,
@@ -541,15 +556,19 @@ impl Menu {
             if runtime.download_menu.is_some() && id == AUTO_SWITCH_ID {
                 return Ok(());
             }
-            if let Some(setting) = setting(id) {
+            let updates = if id == MANUAL_PAUSE_ID {
+                runtime.request_manual_pause(InputEventMessage::ToggleManualPause)?;
+                runtime.manual_pause_updates()
+            } else if let Some(setting) = setting(id) {
                 runtime.toggle(setting)?;
-                return Self::items_properties_updated(
-                    emitter,
-                    vec![(id, runtime.properties(setting))],
-                    Vec::new(),
-                )
-                .await
-                .map_err(|error| zbus::fdo::Error::Failed(error.to_string()));
+                vec![(id, runtime.properties(setting))]
+            } else {
+                Vec::new()
+            };
+            if !updates.is_empty() {
+                return Self::items_properties_updated(emitter, updates, Vec::new())
+                    .await
+                    .map_err(|error| zbus::fdo::Error::Failed(error.to_string()));
             }
         }
         if matches!(id, RELOAD_ID | QUIT_ID) {
@@ -639,6 +658,9 @@ impl Menu {
             SOUNDS_MENU_ID if self.runtime.is_some() => submenu_properties("Sounds"),
             LOG_LEVEL_MENU_ID if self.runtime.is_some() => submenu_properties("Log level"),
             HOTKEYS_MENU_ID if self.runtime.is_some() => submenu_properties("Edit hotkeys"),
+            MANUAL_PAUSE_ID if self.runtime.is_some() => {
+                self.runtime.as_ref().unwrap().manual_pause_properties()
+            }
             _ => match (&self.runtime, setting(id), log_level(id), hotkey_field(id)) {
                 (Some(runtime), Some(setting), _, _) => runtime.properties(setting),
                 (Some(runtime), _, Some((label, level)), _) => {

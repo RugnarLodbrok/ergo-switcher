@@ -38,7 +38,7 @@ type Pixmaps = Vec<(i32, i32, Vec<u8>)>;
 pub struct Tray;
 
 pub(crate) enum TrayEvent {
-    ToggleAutoSwitch,
+    ManualPauseChanged,
     RecordHotkey(HotkeyField, Instant),
     HotkeyUpdate(RecordingRequest, RecordingUpdate),
     RecordingNotificationClosed(RecordingRequest, u32),
@@ -53,8 +53,8 @@ impl TrayEvents {
         (Self(sender), receiver)
     }
 
-    pub(crate) fn toggle_auto_switch(&self) -> bool {
-        self.0.send(TrayEvent::ToggleAutoSwitch).is_ok()
+    pub(crate) fn manual_pause_changed(&self) {
+        let _ = self.0.send(TrayEvent::ManualPauseChanged);
     }
 
     fn record_hotkey(&self, field: HotkeyField) -> zbus::fdo::Result<()> {
@@ -166,16 +166,30 @@ fn maintain_connection(
     events: &mpsc::Receiver<TrayEvent>,
 ) -> zbus::Result<()> {
     let connection = Connection::session()?;
+    export_runtime(&connection, menu)?;
+    send_startup_warning(&connection, warning);
+    maintain_registration(&connection, delay, menu, events)
+}
+
+fn export_runtime(connection: &Connection, menu: &menu::Menu) -> zbus::Result<()> {
     menu.refresh();
     menu.refresh_downloads();
-    export(&connection, menu.clone(), None)?;
-    send_startup_warning(&connection, warning);
+    menu.refresh_manual_pause()?;
+    export(connection, menu.clone(), None)
+}
+
+fn maintain_registration(
+    connection: &Connection,
+    delay: &mut Duration,
+    menu: &menu::Menu,
+    events: &mpsc::Receiver<TrayEvent>,
+) -> zbus::Result<()> {
     let mut owner = None;
     let mut next_registration = Instant::now();
-    let mut editor = hotkey_editor::HotkeyEditor::new(&connection, menu);
+    let mut editor = hotkey_editor::HotkeyEditor::new(connection, menu);
     loop {
         if Instant::now() >= next_registration {
-            let result = register(&connection, &mut owner);
+            let result = register(connection, &mut owner);
             next_registration = Instant::now() + *delay;
             match result {
                 Ok(()) => *delay = RETRY_DELAY,
@@ -190,9 +204,9 @@ fn maintain_connection(
             }
         }
         match events.recv_timeout(next_registration.saturating_duration_since(Instant::now())) {
-            Ok(TrayEvent::ToggleAutoSwitch) => {
-                if let Err(error) = menu::Menu::toggle_auto_switch(&connection) {
-                    log::warn!("true-switcher: cannot toggle dictionary auto-switch: {error}");
+            Ok(TrayEvent::ManualPauseChanged) => {
+                if let Err(error) = menu::Menu::publish_manual_pause(connection) {
+                    log::warn!("true-switcher: cannot update manual pause in the tray: {error}");
                 }
             }
             Ok(TrayEvent::RecordHotkey(field, at)) => {

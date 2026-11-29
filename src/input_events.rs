@@ -23,7 +23,9 @@ pub enum InputEventMessage {
         current: Option<Arc<Layout>>,
         active: Vec<Layout>,
     },
-    ToggleSetting(RuntimeSetting, mpsc::Sender<RuntimeSettings>),
+    ToggleSetting(RuntimeSetting, mpsc::Sender<Option<RuntimeSettings>>),
+    ToggleManualPause(mpsc::Sender<bool>),
+    GetManualPause(mpsc::Sender<bool>),
     StartHotkeyRecording(RecordingRequest),
     CancelHotkeyRecording(RecordingRequest),
     CorrectionFinished {

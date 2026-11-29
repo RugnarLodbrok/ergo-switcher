@@ -497,6 +497,29 @@ mod tests {
     }
 
     #[test]
+    fn manual_pause_preserves_typing_statistics_for_the_whole_word() {
+        use KeyCode as K;
+
+        let (mut history, received) = observed_history();
+        for (key, value) in [
+            (K::KEY_A, 1),
+            (K::KEY_A, 0),
+            (K::KEY_LEFTALT, 1),
+            (K::KEY_PAUSE, 1),
+            (K::KEY_PAUSE, 0),
+            (K::KEY_LEFTALT, 0),
+            (K::KEY_B, 1),
+        ] {
+            crate::input::tests::statistics_event(&mut history, key, value);
+        }
+        history.reset_history();
+        assert_eq!(
+            finish_history(history, received),
+            [Record::TypingWord("ab".into())]
+        );
+    }
+
+    #[test]
     fn history_ignores_erased_words_and_counts_partially_erased_word() {
         let (mut history, received) = observed_history();
         for key in [

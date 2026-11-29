@@ -133,6 +133,7 @@ pub struct Input {
     tray_events: TrayEvents,
     pending: PendingSwitch,
     is_backing_off: bool,
+    is_manually_paused: bool,
     mouse_motion_pause: Duration,
     last_mouse_motion: Option<Instant>,
 }
@@ -147,11 +148,27 @@ impl Input {
         tray_events: TrayEvents,
         sound: Sound,
     ) -> io::Result<Self> {
-        let mut input = Self {
+        let mut input = Self::new(events, config, auto_switch, tray_events, sound);
+        input.statistics = Some(statistics);
+        let monitor = devices::Monitor::new()?;
+        input.discover_devices(&sender, &monitor)?;
+        pointer::start(sender.clone());
+        monitor.start(sender)?;
+        Ok(input)
+    }
+
+    fn new(
+        events: InputEvents,
+        config: &Configuration,
+        auto_switch: AutoSwitch,
+        tray_events: TrayEvents,
+        sound: Sound,
+    ) -> Self {
+        Self {
             keyboard_input: KeyboardInput::default(),
             lifecycle: Lifecycle::Running,
             history: History::default(),
-            statistics: Some(statistics),
+            statistics: None,
             auto_switch,
             settings: config.into(),
             sound,
@@ -165,14 +182,10 @@ impl Input {
             tray_events,
             pending: PendingSwitch::default(),
             is_backing_off: false,
+            is_manually_paused: false,
             mouse_motion_pause: Duration::from_millis(config.general.mouse_motion_pause_ms),
             last_mouse_motion: None,
-        };
-        let monitor = devices::Monitor::new()?;
-        input.discover_devices(&sender, &monitor)?;
-        pointer::start(sender.clone());
-        monitor.start(sender)?;
-        Ok(input)
+        }
     }
 
     fn discover_devices(
@@ -514,8 +527,19 @@ impl Input {
                 }
             }
             InputEventMessage::ToggleSetting(setting, reply) => {
-                self.toggle_setting(setting);
-                let _ = reply.send(self.settings);
+                let is_allowed = !(self.is_manually_paused && setting.is_automatic_switch());
+                let settings = is_allowed.then(|| {
+                    self.toggle_setting(setting);
+                    self.settings
+                });
+                let _ = reply.send(settings);
+            }
+            InputEventMessage::ToggleManualPause(reply) => {
+                self.toggle_manual_pause();
+                let _ = reply.send(self.is_manually_paused);
+            }
+            InputEventMessage::GetManualPause(reply) => {
+                let _ = reply.send(self.is_manually_paused);
             }
             InputEventMessage::StartHotkeyRecording(request) => {
                 if self.lifecycle == Lifecycle::Running {
@@ -549,16 +573,7 @@ impl Input {
     fn toggle_setting(&mut self, setting: RuntimeSetting) {
         let is_enabled = self.settings.toggle(setting);
         let kind = match setting {
-            RuntimeSetting::AutoSwitch => {
-                if self.settings.is_auto_switch_toggle_sound {
-                    self.sound.play(if is_enabled {
-                        Signal::AutoSwitchEnabled
-                    } else {
-                        Signal::AutoSwitchDisabled
-                    });
-                }
-                AutoSwitchKind::Dictionary
-            }
+            RuntimeSetting::AutoSwitch => AutoSwitchKind::Dictionary,
             RuntimeSetting::PatternSwitch => AutoSwitchKind::Regex,
             RuntimeSetting::ManualSwitchSound
             | RuntimeSetting::AutoSwitchSound
@@ -567,6 +582,25 @@ impl Input {
         if !is_enabled {
             self.pending.cancel_auto_kind(kind);
         }
+    }
+
+    fn toggle_manual_pause(&mut self) {
+        self.is_manually_paused = !self.is_manually_paused;
+        if self.is_manually_paused {
+            self.pending.cancel_auto();
+        }
+    }
+
+    fn toggle_manual_pause_from_hotkey(&mut self) {
+        self.toggle_manual_pause();
+        if self.settings.is_auto_switch_toggle_sound {
+            self.sound.play(if self.is_manually_paused {
+                Signal::AutoSwitchDisabled
+            } else {
+                Signal::AutoSwitchEnabled
+            });
+        }
+        self.tray_events.manual_pause_changed();
     }
 
     pub fn devices_changed(&mut self, at: Instant) {
@@ -681,9 +715,7 @@ impl Input {
             .event(key, value, is_fresh, before, held);
         let is_hotkey_allowed = !is_captured && !self.keyboard_input.is_grabbed(index);
         if is_hotkey_allowed && hotkey == Some(self.hotkeys.auto_switch) {
-            if self.tray_events.toggle_auto_switch() && self.settings.is_auto_switch {
-                self.pending.cancel_auto_kind(AutoSwitchKind::Dictionary);
-            }
+            self.toggle_manual_pause_from_hotkey();
             return Ok(());
         }
         if is_hold {
@@ -828,6 +860,10 @@ impl Input {
     }
 
     fn is_auto_switch_paused(&self, now: Instant) -> bool {
+        self.is_manually_paused || self.is_mouse_motion_paused(now)
+    }
+
+    fn is_mouse_motion_paused(&self, now: Instant) -> bool {
         self.last_mouse_motion
             .is_some_and(|at| now.saturating_duration_since(at) < self.mouse_motion_pause)
     }
@@ -1360,43 +1396,36 @@ pub(crate) mod tests {
                 )
             })
             .collect();
-        Input {
-            keyboard_input: KeyboardInput::from_sources(keyboards),
-            lifecycle: Lifecycle::Running,
-            history: History::default(),
-            statistics: None,
-            auto_switch: Default::default(),
-            settings: RuntimeSettings {
-                is_auto_switch: true,
-                is_pattern_switch: true,
-                ..RuntimeSettings::default()
-            },
-            sound: Sound::test_channel().0,
-            layout: None,
-            observed_layout: None,
+        let mut input = Input::new(
             events,
-            correction: CorrectionState::default(),
-            hotkeys: Hotkeys::default(),
-            hotkey_matcher: HotkeyMatcher::default(),
-            hotkey_recording: None,
-            tray_events: crate::tray::TrayEvents::new().0,
-            pending: PendingSwitch::manual(0, Some(KeyCode::KEY_PAUSE), false),
-            is_backing_off: false,
-            mouse_motion_pause: Duration::from_millis(crate::config::DEFAULT_MOUSE_MOTION_PAUSE_MS),
-            last_mouse_motion: None,
-        }
+            &crate::config::from_contents("hotkeys.switch_key = 'KEY_PAUSE'").unwrap(),
+            Default::default(),
+            TrayEvents::new().0,
+            Sound::test_channel().0,
+        );
+        input.keyboard_input = KeyboardInput::from_sources(keyboards);
+        input.settings = RuntimeSettings {
+            is_auto_switch: true,
+            is_pattern_switch: true,
+            ..RuntimeSettings::default()
+        };
+        input.pending = PendingSwitch::manual(0, Some(KeyCode::KEY_PAUSE), false);
+        input
     }
 
     pub(crate) fn run_runtime_settings(
         events: InputEvents,
         settings: RuntimeSettings,
         sound: Sound,
+        tray_events: TrayEvents,
     ) -> ShutdownReason {
-        let mut input = simulated_input(&[]);
+        let source = Rc::new(RefCell::new(SimulatedKeyboard::default()));
+        let mut input = simulated_input(&[source]);
         input.pending.cancel();
         input.events = events;
         input.settings = settings;
         input.sound = sound;
+        input.tray_events = tray_events;
         match input.next_request().unwrap() {
             InputRequest::Shutdown(reason) => reason,
             InputRequest::Switch => panic!("Unexpected correction request"),
@@ -1620,12 +1649,15 @@ patterns = ['^\.тф']
         let now = Instant::now();
         press(&mut input, KeyCode::KEY_A);
         event_at(&mut input, 0, KeyCode::KEY_A, 0, now);
+        input.toggle_manual_pause();
         press(&mut input, KeyCode::KEY_RIGHTSHIFT);
         press(&mut input, KeyCode::KEY_PAUSE);
         event_at(&mut input, 0, KeyCode::KEY_RIGHTSHIFT, 0, now);
         let request = input.switch_request().unwrap();
         assert_eq!(request.mode, crate::switcher::SwitchMode::Manual);
         assert!(request.is_learning);
+        assert!(input.is_manually_paused);
+        assert!(!input.settings.is_auto_switch);
         assert!(
             !request.words.into_iter().last().unwrap().entries[0]
                 .stroke
@@ -1784,34 +1816,93 @@ patterns = ['^\.тф']
     }
 
     #[test]
-    fn mouse_motion_pause_preserves_ambiguity_for_next_dictionary_switch() {
-        let mut input = ambiguity_input("", "f 1\nbp 1");
-        let motion_at = Instant::now();
-        input
-            .process_message(InputEventMessage::MouseMoved(motion_at), None)
-            .unwrap();
-        let paused_at = motion_at + TEST_STEP;
-        for key in [KeyCode::KEY_F, KeyCode::KEY_SPACE] {
-            event_at(&mut input, 0, key, 1, paused_at);
-            event_at(&mut input, 0, key, 0, paused_at);
-        }
-        assert!(input.switch_request().is_none());
-        assert!(input.latest_word().unwrap().chain_member.is_some());
+    fn either_pause_preserves_ambiguity_for_next_dictionary_switch() {
+        for is_manual in [false, true] {
+            let mut input = ambiguity_input("", "f 1\nbp 1");
+            let now = Instant::now();
+            if is_manual {
+                input.toggle_manual_pause();
+            } else {
+                input
+                    .process_message(InputEventMessage::MouseMoved(now), None)
+                    .unwrap();
+            }
+            let paused_at = now + TEST_STEP;
+            for key in [KeyCode::KEY_F, KeyCode::KEY_SPACE] {
+                event_at(&mut input, 0, key, 1, paused_at);
+                event_at(&mut input, 0, key, 0, paused_at);
+            }
+            assert!(input.switch_request().is_none());
+            assert!(input.latest_word().unwrap().chain_member.is_some());
 
-        let resumed_at = motion_at + input.mouse_motion_pause;
-        event_at(&mut input, 0, KeyCode::KEY_R, 1, resumed_at);
-        event_at(&mut input, 0, KeyCode::KEY_R, 0, resumed_at);
-        let request = input.switch_request().unwrap();
-        assert_eq!(request.mode, crate::switcher::SwitchMode::Auto);
-        assert_eq!(request.target.unwrap().name(), "ru");
-        assert_eq!(request.words.len(), 2);
-        assert_eq!(request.words[0].text().unwrap(), "f");
-        assert_eq!(request.words[0].trailing_spaces, 1);
-        assert_eq!(request.words[1].text().unwrap(), "r");
+            let resumed_at = now + input.mouse_motion_pause;
+            if is_manual {
+                input.toggle_manual_pause();
+            }
+            event_at(&mut input, 0, KeyCode::KEY_R, 1, resumed_at);
+            event_at(&mut input, 0, KeyCode::KEY_R, 0, resumed_at);
+            let request = input.switch_request().unwrap();
+            assert_eq!(request.mode, crate::switcher::SwitchMode::Auto);
+            assert_eq!(request.target.unwrap().name(), "ru");
+            assert_eq!(request.words.len(), 2);
+            assert_eq!(request.words[0].text().unwrap(), "f");
+            assert_eq!(request.words[0].trailing_spaces, 1);
+            assert_eq!(request.words[1].text().unwrap(), "r");
+        }
     }
 
     #[test]
-    fn mouse_motion_keeps_manual_request_and_allows_correction_to_finish() {
+    fn pattern_switch_resumes_on_input_only_after_both_pauses() {
+        for is_manual_pause_ended_first in [false, true] {
+            let mut input = auto_input();
+            let now = Instant::now();
+            let early = now + input.mouse_motion_pause / 2;
+            let late = now + input.mouse_motion_pause;
+            input.toggle_manual_pause();
+            input
+                .process_message(InputEventMessage::MouseMoved(now), None)
+                .unwrap();
+            if is_manual_pause_ended_first {
+                input.toggle_manual_pause();
+            }
+            let during_pause = if is_manual_pause_ended_first {
+                early
+            } else {
+                late
+            };
+            for key in [KeyCode::KEY_SLASH, KeyCode::KEY_N] {
+                event_at(&mut input, 0, key, 1, during_pause);
+                event_at(&mut input, 0, key, 0, during_pause);
+            }
+            assert!(input.pending.is_none());
+            if !is_manual_pause_ended_first {
+                input.toggle_manual_pause();
+            }
+            assert!(input.pending.is_none());
+            event_at(&mut input, 0, KeyCode::KEY_SPACE, 1, late);
+            assert_eq!(
+                input.switch_request().unwrap().mode,
+                crate::switcher::SwitchMode::Pattern
+            );
+        }
+    }
+
+    #[test]
+    fn manual_pause_cancels_both_pending_automatic_switch_kinds() {
+        for kind in [AutoSwitchKind::Dictionary, AutoSwitchKind::Regex] {
+            let mut input = auto_input();
+            input
+                .pending
+                .update_auto(0, Some((layout("us"), kind)), Instant::now());
+            input.toggle_manual_pause();
+            assert!(input.pending.is_none());
+            input.toggle_manual_pause();
+            assert!(input.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn pause_keeps_manual_request_and_allows_correction_to_finish() {
         let (mut input, sender) = channel_input();
         input.pending.cancel();
         input.accept_layout(Some(layout("us")), false);
@@ -1820,23 +1911,29 @@ patterns = ['^\.тф']
         event_at(&mut input, 0, KeyCode::KEY_A, 0, now);
         sender.send(InputEventMessage::MouseMoved(now));
         input.process_available_events(None).unwrap();
+        input.toggle_manual_pause();
 
         event_at(&mut input, 0, KeyCode::KEY_B, 1, now);
         event_at(&mut input, 0, KeyCode::KEY_B, 0, now);
         event_at(&mut input, 0, KeyCode::KEY_PAUSE, 1, now);
         event_at(&mut input, 0, KeyCode::KEY_PAUSE, 0, now);
+        input.toggle_manual_pause();
         sender.send(InputEventMessage::MouseMoved(now));
         let mut interception = Interceptor::enter(&mut input).unwrap().unwrap();
         let request = interception.take_request().unwrap();
         assert_eq!(request.mode, crate::switcher::SwitchMode::Manual);
+        assert!(!request.is_learning);
         assert_eq!(request.words[0].text().as_deref(), Ok("ab"));
 
         sender.send(InputEventMessage::MouseMoved(now));
+        let (reply, paused) = std::sync::mpsc::channel();
+        sender.send(InputEventMessage::ToggleManualPause(reply));
         sender.send(InputEventMessage::CorrectionFinished {
             result: Ok(()),
             layout: Some(layout("ru")),
         });
         assert!(interception.wait_for_correction().unwrap().unwrap().is_ok());
+        assert!(paused.try_recv().unwrap());
         assert!(!interception.take_cancel_request());
         interception.finish().unwrap();
     }
@@ -4059,6 +4156,10 @@ file = {path:?}
         assert_eq!(input.hotkeys.auto_switch, expected);
         assert!(matches!(events.try_iter().last(),
             Some(crate::tray::TrayEvent::HotkeyUpdate(_, RecordingUpdate::Conflict(error))) if error.contains("auto_switch_hotkey")));
+        statistics_event(&mut input, KeyCode::KEY_PAUSE, 0);
+        statistics_event(&mut input, KeyCode::KEY_LEFTCTRL, 1);
+        statistics_event(&mut input, KeyCode::KEY_F9, 1);
+        assert!(input.is_manually_paused);
     }
 
     #[test]
@@ -4067,7 +4168,7 @@ file = {path:?}
         let (sender, events) = TrayEvents::new();
         input.tray_events = sender;
         for action in 0..4 {
-            let request = RecordingRequest::new(HotkeyField::Switch, Instant::now());
+            let request = RecordingRequest::new(HotkeyField::AutoSwitch, Instant::now());
             input
                 .process_message(InputEventMessage::StartHotkeyRecording(request), None)
                 .unwrap();
@@ -4103,6 +4204,7 @@ file = {path:?}
             }
             assert!(input.hotkey_recording.is_none());
             assert_eq!(input.hotkeys, Hotkeys::default());
+            assert!(!input.is_manually_paused);
             let Some(crate::tray::TrayEvent::HotkeyUpdate(recording, update)) =
                 events.try_iter().last()
             else {
@@ -4237,10 +4339,10 @@ file = {path:?}
     }
 
     #[test]
-    fn auto_switch_hotkey_matches_once_and_cancels_a_pending_dictionary_switch() {
-        let mut input = auto_input_with_patterns("");
-        let (tray, events) = TrayEvents::new();
-        input.tray_events = tray;
+    fn pause_hotkey_matches_once_without_dictionaries_and_preserves_settings() {
+        let mut input = auto_input();
+        input.auto_switch = AutoSwitch::default();
+        input.settings.is_auto_switch = false;
         let key_event = |input: &mut Input, key, value| statistics_event(input, key, value);
         for (key, value) in [
             (KeyCode::KEY_LEFTCTRL, 1),
@@ -4251,30 +4353,22 @@ file = {path:?}
         ] {
             key_event(&mut input, key, value);
         }
-        assert!(events.try_recv().is_err());
-        input.pending.update_auto(
-            0,
-            Some((layout("us"), AutoSwitchKind::Dictionary)),
-            Instant::now(),
-        );
+        assert!(!input.is_manually_paused);
         for value in [1, 1, 2, 0] {
             key_event(&mut input, KeyCode::KEY_PAUSE, value);
+            assert!(input.is_manually_paused);
+            assert!(!input.settings.is_auto_switch);
+            assert!(input.settings.is_pattern_switch);
         }
-        assert!(matches!(
-            events.try_recv(),
-            Ok(crate::tray::TrayEvent::ToggleAutoSwitch)
-        ));
-        assert!(events.try_recv().is_err());
-        assert!(input.pending.is_none());
-        assert!(input.settings.is_pattern_switch);
+        assert!(!auto_input().is_manually_paused);
+        key_event(&mut input, KeyCode::KEY_PAUSE, 1);
+        assert!(!input.is_manually_paused);
     }
 
     #[test]
     fn modifier_only_hotkey_requires_an_uninterrupted_exact_gesture() {
         let mut input = auto_input_with_patterns("");
         input.hotkeys.auto_switch = "Alt+Shift".parse().unwrap();
-        let (tray, events) = TrayEvents::new();
-        input.tray_events = tray;
         let ctrl = KeyCode::KEY_LEFTCTRL;
         let alt = KeyCode::KEY_RIGHTALT;
         let shift = KeyCode::KEY_RIGHTSHIFT;
@@ -4299,35 +4393,37 @@ file = {path:?}
             for (key, value) in gesture {
                 statistics_event(&mut input, key, value);
             }
-            assert!(events.try_recv().is_err());
+            assert!(!input.is_manually_paused);
         }
         statistics_event(&mut input, alt, 1);
         statistics_event(&mut input, shift, 1);
         statistics_event(&mut input, alt, 0);
-        assert!(events.try_recv().is_err());
+        assert!(!input.is_manually_paused);
         statistics_event(&mut input, shift, 0);
-        assert!(matches!(
-            events.try_recv(),
-            Ok(crate::tray::TrayEvent::ToggleAutoSwitch)
-        ));
-        assert!(events.try_recv().is_err());
+        assert!(input.is_manually_paused);
     }
 
     #[test]
-    fn disabled_toggle_sound_is_silent_in_both_directions() {
-        let mut input = simulated_input(&[]);
-        let (sound, signals) = Sound::test_channel();
-        input.sound = sound;
-        for is_enabled in [false, true] {
-            let (reply, settings) = std::sync::mpsc::channel();
-            input
-                .process_message(
-                    InputEventMessage::ToggleSetting(RuntimeSetting::AutoSwitch, reply),
-                    None,
-                )
-                .unwrap();
-            assert_eq!(settings.try_recv().unwrap().is_auto_switch, is_enabled);
-            assert!(signals.try_recv().is_err());
+    fn pause_hotkey_sound_follows_the_toggle_sound_setting_in_both_directions() {
+        for is_sound_enabled in [false, true] {
+            let mut input = auto_input();
+            let (sound, signals) = Sound::test_channel();
+            input.sound = sound;
+            input.settings.is_auto_switch_toggle_sound = is_sound_enabled;
+            input.settings.is_auto_switch = false;
+            input.settings.is_pattern_switch = false;
+            statistics_event(&mut input, KeyCode::KEY_LEFTALT, 1);
+            for (is_paused, signal) in [
+                (true, Signal::AutoSwitchDisabled),
+                (false, Signal::AutoSwitchEnabled),
+            ] {
+                for value in [1, 2, 0] {
+                    statistics_event(&mut input, KeyCode::KEY_PAUSE, value);
+                }
+                assert_eq!(input.is_manually_paused, is_paused);
+                assert_eq!(signals.try_recv().ok(), is_sound_enabled.then_some(signal));
+                assert!(signals.try_recv().is_err());
+            }
         }
     }
 
@@ -4341,7 +4437,7 @@ file = {path:?}
             input
                 .process_message(InputEventMessage::ToggleSetting(setting, reply), None)
                 .unwrap();
-            result.try_recv().unwrap()
+            result.try_recv().unwrap().unwrap()
         };
 
         press(&mut input, KeyCode::KEY_B);
