@@ -88,12 +88,26 @@ impl ScoreSession {
 
     fn resolve_request<'a>(&'a self, line: &'a str) -> Result<ResolvedRequest<'a>, String> {
         let request = Request::parse(line)?;
-        let direction = self.directions.iter().find(|direction| {
-            direction.from.name() == request.from && direction.to.name() == request.to
-        }).ok_or_else(|| format!(
-            "Invalid direction: {:?} to {:?}. Use two different dictionary layouts ({}, {}).",
-            request.from, request.to, self.directions[0].from.name(), self.directions[0].to.name(),
-        ))?;
+        let direction = self
+            .directions
+            .iter()
+            .find(|direction| {
+                direction.from.name() == request.from && direction.to.name() == request.to
+            })
+            .ok_or_else(|| {
+                let [first, second] = self
+                    .directions
+                    .each_ref()
+                    .map(|direction| direction.from.name());
+                for name in [request.from, request.to] {
+                    if name != first && name != second {
+                        return format!(
+                            "Unknown layout: `{name}`. Available layouts: {first}, {second}."
+                        );
+                    }
+                }
+                format!("Use two different dictionary layouts ({first}, {second}).")
+            })?;
         Ok(ResolvedRequest {
             word: request.word,
             direction,

@@ -118,6 +118,21 @@ fn prefixes(
 }
 
 #[test]
+fn reports_unknown_layouts_and_repeated_layouts_separately() {
+    let session = Fixture::new(DICTIONARY_CONFIG).load(false).unwrap();
+    for request in ["en ru ds", "ru en ds", "en en ds"] {
+        assert_eq!(
+            session.trace(request, None).unwrap_err(),
+            "Unknown layout: `en`. Available layouts: us, ru."
+        );
+    }
+    assert_eq!(
+        session.trace("us us ds", None).unwrap_err(),
+        "Use two different dictionary layouts (us, ru)."
+    );
+}
+
+#[test]
 fn resolves_prefixes_in_both_directions_and_adds_a_word_boundary() {
     let session = Fixture::new(DICTIONARY_CONFIG).load(false).unwrap();
     for (request, source, target) in [
