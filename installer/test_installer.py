@@ -79,18 +79,31 @@ class TrayInstallationTests(unittest.TestCase):
     def test_session_unit_starts_the_installed_binary_via_the_system_unit(self) -> None:
         system, session, _ = installer._contents()
         self.assertIn(f'\nExecStart=systemctl --system start {installer.SYSTEM_NAME}\n', session)
-        self.assertIn(f'\nExecStart={installer.BINARY}\n', system)
+        self.assertIn(f'\nExecStart={installer.BINARY} --xdg-from-user-systemd\n', system)
 
-    def test_installs_icon_with_service_files(self) -> None:
-        with patch.object(installer, '_preflight', return_value=False), \
-                patch.object(installer, '_install_file') as install_file, \
-                patch.object(installer, '_run'), \
-                patch.object(installer, '_systemctl'), \
-                patch.object(installer, '_instructions'), \
-                patch('builtins.print'):
-            installer._install()
-        install_file.assert_any_call(installer.ROOT / 'icon' / installer.ICON_NAME, installer.ICON, True)
-        install_file.assert_any_call(installer.ROOT / 'icon' / installer.ERROR_ICON_NAME, installer.ERROR_ICON, True)
+    def test_installs_service_files_without_standalone_svg(self) -> None:
+        def systemctl(*args: str, user: bool = False, check: bool = True) -> subprocess.CompletedProcess:
+            return subprocess.CompletedProcess(args, 0 if check else 1, '', '')
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            release = root / 'target/release/true-switcher'
+            release.parent.mkdir(parents=True)
+            release.touch(mode=0o755)
+            with patch.object(installer, 'ROOT', root), \
+                    patch.dict(os.environ, {'XDG_SESSION_TYPE': 'wayland', 'XDG_CURRENT_DESKTOP': 'KDE'}), \
+                    patch.object(installer, '_find_qdbus', return_value='qdbus'), \
+                    patch.object(installer, '_path_exists', side_effect=lambda path, _privileged: path in installer.LEGACY_ICONS), \
+                    patch.object(installer, '_policy_available', return_value=False), \
+                    patch.object(installer, '_install_file') as install_file, \
+                    patch.object(installer, '_run'), \
+                    patch.object(installer, '_systemctl', side_effect=systemctl), \
+                    patch('builtins.print'):
+                installer._install()
+        self.assertEqual(
+            [entry.args[1] for entry in install_file.call_args_list],
+            [installer.BINARY, installer.SYSTEM_UNIT, installer.USER_UNIT, installer.POLKIT],
+        )
 
     def test_starts_session_after_enabling_autostart_on_a_clean_profile(self) -> None:
         with tempfile.TemporaryDirectory() as home, \
@@ -131,22 +144,38 @@ class TrayInstallationTests(unittest.TestCase):
         control.assert_any_call('disable', installer.USER_NAME, user=True, check=False)
         run.assert_any_call(['sudo', 'rm', '-f', str(installer.BINARY)], check=False)
 
-    def test_removes_icon_without_removing_user_config(self) -> None:
-        completed = subprocess.CompletedProcess([], 0, '', '')
-        config_directory = Path.home() / '.config/true-switcher'
-        with patch.object(installer, '_path_exists', return_value=True), \
-                patch.object(installer, '_run', return_value=completed) as run, \
-                patch('builtins.print'):
-            installer._uninstall()
-        run.assert_any_call(['sudo', 'rm', '-f', '--', str(installer.ICON)], check=False)
-        for invocation in run.call_args_list:
-            args = invocation.args[0]
-            if 'rm' in args:
-                destination = Path(args[-1])
-                self.assertNotEqual(destination, config_directory)
-                self.assertNotIn(config_directory, destination.parents)
+    def test_removes_legacy_icons_and_preserves_xdg_user_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / 'config'
+            cache = root / 'cache'
+            state = root / 'state'
+            legacy_icons = tuple(root / icon.name for icon in installer.LEGACY_ICONS)
+            user_files = (
+                config / 'true-switcher/config.toml',
+                cache / 'true-switcher/icons/e_light.svg',
+                state / 'true-switcher/statistics.sqlite3',
+            )
+            for path in (*legacy_icons, *user_files):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('keep user files', encoding='utf-8')
 
-    def test_rolls_back_icon_if_later_installation_fails(self) -> None:
+            def run(args: list[str], check: bool = True) -> subprocess.CompletedProcess:
+                if 'rm' in args:
+                    Path(args[-1]).unlink()
+                return subprocess.CompletedProcess(args, 0, '', '')
+
+            with patch.dict(os.environ, {
+                    'XDG_CONFIG_HOME': str(config), 'XDG_CACHE_HOME': str(cache), 'XDG_STATE_HOME': str(state),
+            }), patch.object(installer, 'LEGACY_ICONS', legacy_icons), \
+                    patch.object(installer, '_path_exists', side_effect=lambda path, _privileged: path.is_relative_to(root) and path.exists()), \
+                    patch.object(installer, '_run', side_effect=run), \
+                    patch('builtins.print'):
+                installer._uninstall()
+            self.assertTrue(all(not path.exists() for path in legacy_icons))
+            self.assertTrue(all(path.read_text(encoding='utf-8') == 'keep user files' for path in user_files))
+
+    def test_rollback_leaves_legacy_icons_alone(self) -> None:
         def install_file(source: Path, destination: Path, privileged: bool) -> None:
             if destination == installer.SYSTEM_UNIT:
                 raise OSError('Synthetic installation failure')
@@ -158,7 +187,8 @@ class TrayInstallationTests(unittest.TestCase):
                 patch('builtins.print'):
             with self.assertRaises(OSError):
                 installer._install()
-        run.assert_any_call(['sudo', 'rm', '-f', str(installer.ICON)], check=False)
+        removed = [entry.args[0][-1] for entry in run.call_args_list if 'rm' in entry.args[0]]
+        self.assertEqual(removed, [str(installer.SYSTEM_UNIT), str(installer.BINARY)])
 
 
 if __name__ == '__main__':

@@ -42,6 +42,7 @@ fn uses_first_duplicate_layout_with_its_configured_variant() {
 #[test]
 #[ignore = "requires a running KDE session and its kxkbrc"]
 fn reads_running_kde_layout() {
+    crate::xdg::initialize(false);
     let layout = current_layout().expect("read layout from the running KDE session");
     assert!(!layout.name().is_empty());
     assert!(layout.to_text(&strokes()).is_ok());

@@ -22,6 +22,7 @@ mod switcher;
 mod test_logging;
 mod tray;
 mod word;
+mod xdg;
 mod xkb;
 
 use lifecycle::{RESTART_EXIT_CODE, ShutdownReason};
@@ -124,7 +125,9 @@ fn prepare_configuration() -> Result<
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(OsStr::new(score::COMMAND)) {
+    let command = args.next();
+    if command.as_deref() == Some(OsStr::new(score::COMMAND)) {
+        xdg::initialize(false);
         return score::run(args);
     }
 
@@ -132,6 +135,7 @@ fn main() -> ExitCode {
         .filter_level(log::LevelFilter::Trace)
         .init();
     log::set_max_level(log::LevelFilter::Info);
+    xdg::initialize(command.as_deref() == Some(OsStr::new(xdg::SYSTEMD_FLAG)));
     match run() {
         Ok(ShutdownReason::Stop) => ExitCode::SUCCESS,
         Ok(ShutdownReason::Restart) => {

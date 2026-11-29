@@ -241,3 +241,11 @@ Currently, true-switcher writes typing and switching statistics in sqlite. All t
 `~/.local/state/true-switcher/statistics.sqlite3 `
 
 TODO: make it optional
+
+## XDG Paths
+
+When the app runs as service, it runs from system environment, but explicitly uses user's XDG paths, as if it was run from user session.
+
+- `XDG_CONFIG_HOME` — KDE keyboard layout config (`~/.config/kxkbrc`).
+- `XDG_STATE_HOME` — typing statistics (`~/.local/state/true-switcher/statistics.sqlite3`).
+- `XDG_CACHE_HOME` — tray icons (`~/.cache/true-switcher/icons`).

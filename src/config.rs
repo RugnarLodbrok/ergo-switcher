@@ -1,4 +1,3 @@
-use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -9,7 +8,7 @@ use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike,
 
 use crate::hotkeys::{Hotkey, HotkeyField, Hotkeys, Modifiers};
 
-const CONFIG_DIRECTORY: &str = ".config/true-switcher";
+const CONFIG_DIRECTORY: &str = "true-switcher";
 const CONFIG_FILE: &str = "config.toml";
 pub(crate) const DICT_SOURCES_FILE: &str = "dict-sources.toml";
 pub(crate) const DEFAULT_CONFIG: &str = include_str!("config/defaults.toml");
@@ -642,9 +641,14 @@ fn validate_config_paths(document: &DocumentMut) -> Result<(), String> {
 }
 
 fn config_path() -> Result<PathBuf, String> {
-    env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(CONFIG_DIRECTORY).join(CONFIG_FILE))
-        .ok_or_else(|| "Cannot find user configuration: HOME is unset".to_owned())
+    crate::xdg::get()
+        .config
+        .as_ref()
+        .map(|path| path.join(CONFIG_DIRECTORY).join(CONFIG_FILE))
+        .ok_or_else(|| {
+            "Cannot find user configuration: XDG_CONFIG_HOME and HOME have no absolute path"
+                .to_owned()
+        })
 }
 
 #[cfg(test)]

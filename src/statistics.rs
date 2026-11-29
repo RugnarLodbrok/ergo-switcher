@@ -1,7 +1,6 @@
-use std::env;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -191,18 +190,6 @@ fn range_text(
     Some(text)
 }
 
-fn database_path(
-    state: Option<std::ffi::OsString>,
-    home: Option<std::ffi::OsString>,
-) -> io::Result<PathBuf> {
-    state
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home.map(|home| PathBuf::from(home).join(".local/state")))
-        .map(|path| path.join(DATABASE_PATH))
-        .ok_or_else(|| io::Error::other("XDG_STATE_HOME and HOME are unset"))
-}
-
 fn database_writer(
     mut open: impl FnMut() -> Result<Connection, Box<dyn std::error::Error>>,
 ) -> impl FnMut(&Record) -> Result<(), Box<dyn std::error::Error>> {
@@ -219,7 +206,15 @@ fn database_writer(
 }
 
 fn open_database() -> Result<Connection, Box<dyn std::error::Error>> {
-    let path = database_path(env::var_os("XDG_STATE_HOME"), env::var_os("HOME"))?;
+    let directory = crate::xdg::get()
+        .state
+        .as_deref()
+        .ok_or_else(|| io::Error::other("XDG_STATE_HOME and HOME have no absolute path"))?;
+    open_database_in(directory)
+}
+
+fn open_database_in(directory: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
+    let path = directory.join(DATABASE_PATH);
     fs::create_dir_all(path.parent().ok_or("database directory is missing")?)?;
     let connection = Connection::open(path)?;
     connection.busy_timeout(std::time::Duration::ZERO)?;
@@ -678,18 +673,11 @@ mod tests {
     }
 
     #[test]
-    fn state_path_uses_xdg_and_falls_back_for_empty_or_missing_value() {
-        assert_eq!(
-            database_path(Some("/state".into()), Some("/home/user".into())).unwrap(),
-            PathBuf::from("/state/true-switcher/statistics.sqlite3")
-        );
-        for state in [None, Some("".into())] {
-            assert_eq!(
-                database_path(state, Some("/home/user".into())).unwrap(),
-                PathBuf::from("/home/user/.local/state/true-switcher/statistics.sqlite3")
-            );
-        }
-        assert!(database_path(None, None).is_err());
+    fn opens_database_in_selected_state_directory() {
+        let state = tempfile::tempdir().unwrap();
+        let connection = open_database_in(state.path()).unwrap();
+        prepare_schema(&connection).unwrap();
+        assert!(state.path().join(DATABASE_PATH).is_file());
     }
 
     #[test]

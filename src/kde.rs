@@ -348,11 +348,9 @@ fn read_configuration() -> io::Result<String> {
 }
 
 pub(crate) fn config_path() -> io::Result<PathBuf> {
-    let directory = env::var_os("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
-    directory
+    crate::xdg::get()
+        .config
+        .as_ref()
         .map(|path| path.join(CONFIG_FILE))
         .ok_or_else(|| io::Error::other("cannot find KDE configuration"))
 }

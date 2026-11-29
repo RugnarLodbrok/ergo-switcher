@@ -1,44 +1,49 @@
 use super::*;
 use crate::config::RuntimeSettings;
 use std::fs;
-use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use zbus::zvariant::Value;
 
-const ITEM_INTERFACE: &str = "org.kde.StatusNotifierItem";
 const MENU_INTERFACE: &str = "com.canonical.dbusmenu";
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[path = "../../tests/support/session_bus.rs"]
+mod session_bus;
+
 struct TestBus {
-    process: Child,
-    address: String,
+    bus: session_bus::SessionBus,
+    cache: tempfile::TempDir,
 }
 
 impl TestBus {
     fn start() -> Self {
-        let mut process = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut address = String::new();
-        BufReader::new(process.stdout.take().unwrap())
-            .read_line(&mut address)
-            .unwrap();
-        assert!(!address.trim().is_empty());
         Self {
-            process,
-            address: address.trim().into(),
+            bus: session_bus::SessionBus::start(),
+            cache: tempfile::tempdir().unwrap(),
         }
     }
 
     fn connect(&self) -> Connection {
-        zbus::blocking::connection::Builder::address(self.address.as_str())
-            .unwrap()
-            .build()
-            .unwrap()
+        self.bus.connect()
+    }
+
+    fn icon_cache(&self) -> IconCache {
+        IconCache::in_directory(self.cache.path())
+    }
+
+    fn export(&self, connection: &Connection, menu: menu::Menu) {
+        export(
+            connection,
+            menu,
+            Item {
+                error: None,
+                icon: Icon::Light,
+                cache: self.icon_cache(),
+            },
+        )
+        .unwrap();
     }
 
     fn watcher(&self) -> (Connection, Arc<Mutex<Vec<String>>>) {
@@ -50,13 +55,6 @@ impl TestBus {
             .unwrap();
         connection.request_name(WATCHER).unwrap();
         (connection, registrations)
-    }
-}
-
-impl Drop for TestBus {
-    fn drop(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
     }
 }
 
@@ -74,7 +72,7 @@ fn registers_when_watcher_appears_and_after_it_is_replaced() {
     let bus = TestBus::start();
     let tray = bus.connect();
     let (sender, _events) = InputEvents::new();
-    export(&tray, menu::Menu::new(sender), None).unwrap();
+    bus.export(&tray, menu::Menu::new(sender));
     let mut owner = None;
     assert!(register(&tray, &mut owner).is_err());
     let (watcher, registrations) = bus.watcher();
@@ -93,7 +91,7 @@ fn exports_icon_and_reload_menu_and_dispatches_only_clicks() {
     let tray = bus.connect();
     let (sent, received) = mpsc::channel();
     let (quit_sent, quit_received) = mpsc::channel();
-    export(
+    bus.export(
         &tray,
         menu::Menu {
             restart: Arc::new(move || {
@@ -105,14 +103,16 @@ fn exports_icon_and_reload_menu_and_dispatches_only_clicks() {
                 Ok(())
             }),
             runtime: None,
+            icon_theme_path: String::new(),
         },
-        None,
-    )
-    .unwrap();
+    );
     let client = bus.connect();
     let destination = tray.unique_name().unwrap().as_str();
     let item = Proxy::new(&client, destination, ITEM_PATH, ITEM_INTERFACE).unwrap();
-    assert_eq!(item.get_property::<String>("IconName").unwrap(), ICON_NAME);
+    assert_eq!(
+        item.get_property::<String>("IconName").unwrap(),
+        Icon::Light.name()
+    );
     assert!(item.get_property::<bool>("ItemIsMenu").unwrap());
     assert_eq!(
         item.get_property::<ObjectPath<'_>>("Menu")
@@ -169,7 +169,9 @@ fn error_item_exposes_error_icon_and_details() {
     let tray = bus.connect();
     let error = "Invalid switch_key";
     let (sender, _events) = InputEvents::new();
-    export(&tray, menu::Menu::new(sender), Some(error.into())).unwrap();
+    let cache = bus.icon_cache();
+    let directory = cache.theme_path().to_owned();
+    export_error(&tray, menu::Menu::new(sender), error, cache).unwrap();
     let client = bus.connect();
     let item = Proxy::new(
         &client,
@@ -180,10 +182,14 @@ fn error_item_exposes_error_icon_and_details() {
     .unwrap();
     assert_eq!(
         item.get_property::<String>("IconName").unwrap(),
-        ERROR_ICON_NAME
+        Icon::Error.name()
+    );
+    assert_eq!(
+        item.get_property::<String>("IconThemePath").unwrap(),
+        directory
     );
     let tooltip: (String, Pixmaps, String, String) = item.get_property("ToolTip").unwrap();
-    assert_eq!(tooltip.0, ERROR_ICON_NAME);
+    assert_eq!(tooltip.0, Icon::Error.name());
     assert_eq!(tooltip.3, error);
     assert_eq!(
         item.get_property::<ObjectPath<'_>>("Menu")
@@ -706,7 +712,17 @@ fn export_runtime_menu_with_events(
     let mut exported_menu = menu::Menu::new(sender);
     exported_menu.runtime = Some(Arc::new(runtime));
     exported_menu.refresh();
-    export(tray, exported_menu, None).unwrap();
+    let cache = IconCache::in_directory(path.parent().unwrap());
+    export(
+        tray,
+        exported_menu,
+        Item {
+            error: None,
+            cache,
+            icon: Icon::Light,
+        },
+    )
+    .unwrap();
     settings
 }
 
@@ -908,7 +924,7 @@ fn manual_pause_menu_tracks_hotkey_click_reconnect_and_reload() {
     ));
     assert_eq!(signals.try_recv().unwrap(), Signal::AutoSwitchEnabled);
     let reconnected = bus.connect();
-    export_runtime(&reconnected, &exported).unwrap();
+    export_runtime(&reconnected, &exported, bus.icon_cache(), Icon::Light).unwrap();
     let menu = connect_menu(&reconnected);
     assert_pause(&menu, false);
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
@@ -1324,21 +1340,20 @@ fn sends_warning_and_reports_failed_reload_as_notification() {
         .unwrap();
     server.request_name(NOTIFICATIONS).unwrap();
     let tray = bus.connect();
-    notify(&tray, "Configuration warning", "Using KEY_PAUSE").unwrap();
-    assert_eq!(
-        received.recv_timeout(TEST_TIMEOUT).unwrap(),
-        ("Configuration warning".into(), "Using KEY_PAUSE".into())
-    );
-    export(
+    bus.export(
         &tray,
         menu::Menu {
             restart: Arc::new(|| Err(io::Error::other("Permission denied"))),
             stop: Arc::new(|| Ok(())),
             runtime: None,
+            icon_theme_path: String::new(),
         },
-        None,
-    )
-    .unwrap();
+    );
+    notify(&tray, "Configuration warning", "Using KEY_PAUSE").unwrap();
+    assert_eq!(
+        received.recv_timeout(TEST_TIMEOUT).unwrap(),
+        ("Configuration warning".into(), "Using KEY_PAUSE".into())
+    );
     let client = bus.connect();
     let menu = Proxy::new(
         &client,
@@ -1365,8 +1380,12 @@ fn startup_warning_notifies_once_even_if_tray_reconnects() {
         .unwrap();
     server.request_name(NOTIFICATIONS).unwrap();
     let mut warning = Some("Missing pair");
-    send_startup_warning(&bus.connect(), &mut warning);
-    send_startup_warning(&bus.connect(), &mut warning);
+    for _ in 0..2 {
+        let tray = bus.connect();
+        let (sender, _) = InputEvents::new();
+        bus.export(&tray, menu::Menu::new(sender));
+        send_startup_warning(&tray, &mut warning);
+    }
     assert_eq!(
         received.recv_timeout(TEST_TIMEOUT).unwrap(),
         (
@@ -1588,7 +1607,7 @@ fn selected_dictionary_download_reuses_one_notification_and_saves_before_reload(
             ])
         },
     )));
-    export(&tray, exported_menu, None).unwrap();
+    bus.export(&tray, exported_menu);
     let menu = Proxy::new(
         &client,
         tray.unique_name().unwrap().as_str(),
@@ -1656,3 +1675,5 @@ fn selected_dictionary_download_reuses_one_notification_and_saves_before_reload(
     assert_eq!(menu_property::<i32>(&reloaded_menu, 3, "toggle-state"), 0);
     assert!(!menu_property::<bool>(&reloaded_menu, 3, "enabled"));
 }
+
+mod theme;

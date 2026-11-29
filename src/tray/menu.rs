@@ -53,6 +53,7 @@ pub(super) struct Menu {
     pub(super) restart: LifecycleAction,
     pub(super) stop: LifecycleAction,
     pub(super) runtime: Option<Arc<RuntimeMenu>>,
+    pub(super) icon_theme_path: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -357,6 +358,7 @@ impl Menu {
             restart: Arc::new(move || restart.shutdown(ShutdownReason::Restart)),
             stop: Arc::new(move || sender.shutdown(ShutdownReason::Stop)),
             runtime: None,
+            icon_theme_path: String::new(),
         }
     }
 
@@ -726,7 +728,11 @@ impl Menu {
 
     #[zbus(property)]
     fn icon_theme_path(&self) -> Vec<&str> {
-        vec![super::icon_directory()]
+        if self.icon_theme_path.is_empty() {
+            Vec::new()
+        } else {
+            vec![&self.icon_theme_path]
+        }
     }
 
     #[zbus(out_args("revision", "layout"))]

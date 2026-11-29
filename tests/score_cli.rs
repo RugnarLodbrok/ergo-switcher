@@ -135,6 +135,36 @@ fn reports_missing_kde_configuration_as_a_startup_error() {
     );
 }
 
+#[test]
+fn loads_application_and_kde_configuration_from_the_selected_xdg_directory() {
+    let fixture = Fixture::configured();
+    let selected = fixture.home.path().join("other-config");
+    let original = fixture.config_dir();
+    fs::create_dir_all(&selected).unwrap();
+    fs::rename(&original, selected.join("true-switcher")).unwrap();
+    fs::rename(original.with_file_name("kxkbrc"), selected.join("kxkbrc")).unwrap();
+
+    fs::create_dir_all(&original).unwrap();
+    fs::write(original.join("config.toml"), "invalid TOML").unwrap();
+    fs::write(
+        original.with_file_name("kxkbrc"),
+        "invalid KDE configuration",
+    )
+    .unwrap();
+
+    let output = fixture
+        .command()
+        .env("XDG_CONFIG_HOME", &selected)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(original.join("config.toml")).unwrap(),
+        "invalid TOML"
+    );
+}
+
 fn spawn_reader(reader: impl Read + Send + 'static) -> Receiver<String> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {

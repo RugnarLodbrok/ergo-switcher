@@ -1,11 +1,12 @@
 mod download;
 mod download_menu;
 mod hotkey_editor;
+mod icons;
 mod menu;
+mod portal;
 
 use std::collections::HashMap;
 use std::io;
-use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,21 +15,19 @@ use crate::config::{Configuration, ConfigurationFile};
 use crate::hotkeys::{HotkeyField, RecordingRequest, RecordingUpdate};
 use crate::input_events::{InputEventMessage, InputEventSender, InputEvents};
 use crate::lifecycle::ShutdownReason;
+use icons::{Icon, IconCache};
 use zbus::blocking::{Connection, Proxy, fdo::DBusProxy};
 use zbus::zvariant::{ObjectPath, OwnedValue};
 
 const APP_ID: &str = "true-switcher";
 const APP_TITLE: &str = "True Switcher";
+const ITEM_INTERFACE: &str = "org.kde.StatusNotifierItem";
 const ITEM_PATH: &str = "/StatusNotifierItem";
 const MENU_PATH: &str = "/MenuBar";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
-const ICON_NAME: &str = "icon";
-const ERROR_ICON_NAME: &str = "icon_error";
-const INSTALLED_ICONS: &str = "/usr/local/share/true-switcher/icons";
-const SOURCE_ICONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/icon");
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 const DEFAULT_NOTIFICATION_TIMEOUT: i32 = -1;
@@ -42,6 +41,7 @@ pub(crate) enum TrayEvent {
     RecordHotkey(HotkeyField, Instant),
     HotkeyUpdate(RecordingRequest, RecordingUpdate),
     RecordingNotificationClosed(RecordingRequest, u32),
+    PortalSignal(Arc<()>, zbus::Message),
 }
 
 #[derive(Clone)]
@@ -100,13 +100,17 @@ impl Tray {
         events: InputEvents,
     ) -> io::Result<ShutdownReason> {
         let connection = Connection::session().map_err(io::Error::other)?;
-        export(&connection, menu::Menu::new(sender), Some(error.clone()))
-            .map_err(io::Error::other)?;
+        export_error(
+            &connection,
+            menu::Menu::new(sender),
+            &error,
+            IconCache::prepare(),
+        )
+        .map_err(io::Error::other)?;
         let mut owner = None;
         register(&connection, &mut owner)
             .map_err(|error| io::Error::other(format!("tray registration: {error}")))?;
-        notify(&connection, "Configuration error", &error)
-            .map_err(|error| io::Error::other(format!("notification: {error}")))?;
+        notify_configuration_error(&connection, &error)?;
         loop {
             if let Some(reason) = wait_for_shutdown(&events, Instant::now() + RETRY_DELAY)? {
                 return Ok(reason);
@@ -125,8 +129,31 @@ impl Tray {
     }
 }
 
-fn export(connection: &Connection, menu: menu::Menu, error: Option<String>) -> zbus::Result<()> {
-    connection.object_server().at(ITEM_PATH, Item { error })?;
+fn export_error(
+    connection: &Connection,
+    menu: menu::Menu,
+    error: &str,
+    cache: IconCache,
+) -> zbus::Result<()> {
+    export(
+        connection,
+        menu,
+        Item {
+            error: Some(error.into()),
+            cache,
+            icon: Icon::Error,
+        },
+    )
+}
+
+fn notify_configuration_error(connection: &Connection, error: &str) -> io::Result<()> {
+    notify(connection, "Configuration error", error)
+        .map_err(|error| io::Error::other(format!("notification: {error}")))
+}
+
+fn export(connection: &Connection, mut menu: menu::Menu, item: Item) -> zbus::Result<()> {
+    menu.icon_theme_path = item.cache.theme_path().into();
+    connection.object_server().at(ITEM_PATH, item)?;
     connection.object_server().at(MENU_PATH, menu)?;
     Ok(())
 }
@@ -166,16 +193,55 @@ fn maintain_connection(
     events: &mpsc::Receiver<TrayEvent>,
 ) -> zbus::Result<()> {
     let connection = Connection::session()?;
-    export_runtime(&connection, menu)?;
-    send_startup_warning(&connection, warning);
-    maintain_registration(&connection, delay, menu, events)
+    run_connection(
+        &connection,
+        delay,
+        menu,
+        warning,
+        events,
+        IconCache::prepare(),
+    )
 }
 
-fn export_runtime(connection: &Connection, menu: &menu::Menu) -> zbus::Result<()> {
+fn run_connection(
+    connection: &Connection,
+    delay: &mut Duration,
+    menu: &menu::Menu,
+    warning: &mut Option<&str>,
+    events: &mpsc::Receiver<TrayEvent>,
+    cache: IconCache,
+) -> zbus::Result<()> {
+    let portal = menu.tray_events().and_then(|events| {
+        portal::Subscription::start(connection, events)
+            .inspect_err(|error| {
+                log::warn!("true-switcher: cannot subscribe to the Settings portal: {error}")
+            })
+            .ok()
+    });
+    let icon = portal::read(connection, portal::SERVICE).unwrap_or(Icon::Light);
+    export_runtime(connection, menu, cache, icon)?;
+    send_startup_warning(connection, warning);
+    maintain_registration(connection, delay, menu, events, portal.as_ref())
+}
+
+fn export_runtime(
+    connection: &Connection,
+    menu: &menu::Menu,
+    cache: IconCache,
+    icon: Icon,
+) -> zbus::Result<()> {
     menu.refresh();
     menu.refresh_downloads();
     menu.refresh_manual_pause()?;
-    export(connection, menu.clone(), None)
+    export(
+        connection,
+        menu.clone(),
+        Item {
+            error: None,
+            cache,
+            icon,
+        },
+    )
 }
 
 fn maintain_registration(
@@ -183,6 +249,7 @@ fn maintain_registration(
     delay: &mut Duration,
     menu: &menu::Menu,
     events: &mpsc::Receiver<TrayEvent>,
+    portal: Option<&portal::Subscription>,
 ) -> zbus::Result<()> {
     let mut owner = None;
     let mut next_registration = Instant::now();
@@ -222,10 +289,33 @@ fn maintain_registration(
             Ok(TrayEvent::RecordingNotificationClosed(request, id)) => {
                 editor.dismissed(request, id)
             }
+            Ok(TrayEvent::PortalSignal(subscription, signal)) => {
+                if portal.is_some_and(|portal| portal.matches(&subscription))
+                    && let Some(icon) = portal::icon_for_signal(connection, &signal)
+                    && let Err(error) = publish_icon(connection, icon)
+                {
+                    log::warn!("true-switcher: cannot update the tray icon: {error}");
+                }
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
+}
+
+fn publish_icon(connection: &Connection, icon: Icon) -> zbus::Result<()> {
+    let interface = connection.object_server().interface::<_, Item>(ITEM_PATH)?;
+    {
+        let mut item = interface.get_mut();
+        if item.icon == icon {
+            return Ok(());
+        }
+        item.icon = icon;
+    }
+    for signal in ["NewIcon", "NewToolTip"] {
+        connection.emit_signal(None::<&str>, ITEM_PATH, ITEM_INTERFACE, signal, &())?;
+    }
+    Ok(())
 }
 
 fn send_startup_warning(connection: &Connection, warning: &mut Option<&str>) {
@@ -252,17 +342,6 @@ fn register(connection: &Connection, registered_owner: &mut Option<String>) -> z
     drop(proxy);
     *registered_owner = Some(owner);
     Ok(())
-}
-
-fn icon_directory() -> &'static str {
-    if Path::new(INSTALLED_ICONS)
-        .join(format!("{ICON_NAME}.svg"))
-        .is_file()
-    {
-        INSTALLED_ICONS
-    } else {
-        SOURCE_ICONS
-    }
 }
 
 fn notify(connection: &Connection, summary: &str, body: &str) -> zbus::Result<()> {
@@ -292,7 +371,15 @@ fn send_notification(
     body: &str,
     timeout: i32,
 ) -> zbus::Result<u32> {
-    let icon = format!("{}/{ICON_NAME}.svg", icon_directory());
+    let icon = proxy
+        .connection()
+        .object_server()
+        .interface::<_, Item>(ITEM_PATH)
+        .map(|interface| {
+            let item = interface.get();
+            item.cache.notification_path(item.icon)
+        })
+        .unwrap_or_default();
     let hints: HashMap<&str, OwnedValue> = HashMap::new();
     proxy.call(
         "Notify",
@@ -311,6 +398,8 @@ fn send_notification(
 
 struct Item {
     error: Option<String>,
+    cache: IconCache,
+    icon: Icon,
 }
 
 #[zbus::interface(name = "org.kde.StatusNotifierItem")]
@@ -342,16 +431,12 @@ impl Item {
 
     #[zbus(property)]
     fn icon_theme_path(&self) -> &str {
-        icon_directory()
+        self.cache.theme_path()
     }
 
     #[zbus(property)]
     fn icon_name(&self) -> &str {
-        if self.error.is_some() {
-            ERROR_ICON_NAME
-        } else {
-            ICON_NAME
-        }
+        self.icon.name()
     }
 
     #[zbus(property)]

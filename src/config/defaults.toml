@@ -1,5 +1,6 @@
 # True Switcher configuration
-# After editing ~/.config/true-switcher/config.toml, select Reload in the tray menu.
+# After editing this file, select Reload in the tray menu.
+# Find it in $XDG_CONFIG_HOME/true-switcher, which defaults to ~/.config/true-switcher.
 
 [general]
 
