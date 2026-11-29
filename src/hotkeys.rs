@@ -164,6 +164,9 @@ impl RecordingRequest {
 
 #[derive(Debug)]
 pub(crate) enum RecordingUpdate {
+    ReleaseKeys,
+    Started,
+    GrabFailed,
     Preview(Hotkey),
     ModifiersOnly,
     AwaitingModifiers,

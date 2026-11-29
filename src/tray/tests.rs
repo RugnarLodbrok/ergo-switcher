@@ -538,7 +538,14 @@ fn recording_replaces_one_notification_for_preview_success_failure_and_conflict(
     let mut editor = hotkey_editor::HotkeyEditor::new(&test.tray, &test.menu);
     let (request, start) = test.start(&mut editor, HotkeyField::Switch);
     assert_eq!(start.title, "Switch");
-    assert_eq!(start.body, "<b>Press a key or shortcut…</b>\nEsc to cancel");
+    assert!(start.body.is_empty());
+    editor.update(request, RecordingUpdate::Started).unwrap();
+    let prompt = test.notice();
+    assert_eq!(prompt.replaces, start.id);
+    assert_eq!(
+        prompt.body,
+        "<b>Press a key or shortcut…</b>\nEsc to cancel"
+    );
     editor
         .update(request, RecordingUpdate::Preview("Ctrl".parse().unwrap()))
         .unwrap();
@@ -566,7 +573,17 @@ fn recording_replaces_one_notification_for_preview_success_failure_and_conflict(
 
     let (request, start) = test.start(&mut editor, HotkeyField::Teach);
     assert_eq!(start.title, "Teach modifier");
-    assert_eq!(start.body, "<b>Press modifiers…</b>\nEsc to cancel");
+    editor
+        .update(request, RecordingUpdate::ReleaseKeys)
+        .unwrap();
+    let release = test.notice();
+    assert_eq!(release.replaces, start.id);
+    assert_eq!(release.timeout, 0);
+    assert_eq!(release.body, "Please release all keys");
+    editor.update(request, RecordingUpdate::Started).unwrap();
+    let prompt = test.notice();
+    assert_eq!(prompt.replaces, start.id);
+    assert_eq!(prompt.body, "<b>Press modifiers…</b>\nEsc to cancel");
     editor
         .update(
             request,
@@ -593,7 +610,7 @@ fn recording_replaces_one_notification_for_preview_success_failure_and_conflict(
         .unwrap();
     let restored = test.notice();
     assert_eq!(restored.replaces, start.id);
-    assert_eq!(restored.body, start.body);
+    assert_eq!(restored.body, prompt.body);
     fs::write(&test.path, "invalid TOML").unwrap();
     editor
         .update(
@@ -610,7 +627,6 @@ fn recording_replaces_one_notification_for_preview_success_failure_and_conflict(
 
     let (request, start) = test.start(&mut editor, HotkeyField::AutoSwitch);
     assert_eq!(start.title, "Pause/unpause");
-    assert_eq!(start.body, "<b>Press a key or shortcut…</b>\nEsc to cancel");
     editor
         .update(
             request,
@@ -629,6 +645,7 @@ fn recording_cancellation_replaces_the_notification_for_three_seconds() {
     for (update, expected) in [
         (RecordingUpdate::CancelledByUser, "Cancelled"),
         (RecordingUpdate::TimedOut, "Cancelled due to inactivity"),
+        (RecordingUpdate::GrabFailed, "Could not grab keyboard"),
     ] {
         let (request, initial) = test.start(&mut editor, HotkeyField::Switch);
         editor.update(request, update).unwrap();
@@ -636,6 +653,40 @@ fn recording_cancellation_replaces_the_notification_for_three_seconds() {
         assert_eq!(result.replaces, initial.id);
         assert_eq!(result.body, expected);
         assert_eq!(result.timeout, 3000);
+    }
+}
+
+#[test]
+fn keyboard_monitoring_failure_uses_a_separate_notification() {
+    let test = RecordingTest::new();
+    let mut editor = hotkey_editor::HotkeyEditor::new(&test.tray, &test.menu);
+    for (update, expected) in [
+        (
+            RecordingUpdate::Applied("KEY_F9".parse().unwrap()),
+            "<b>F9</b>\n✓ Saved",
+        ),
+        (RecordingUpdate::CancelledByUser, "Cancelled"),
+        (RecordingUpdate::GrabFailed, "Could not grab keyboard"),
+    ] {
+        let (request, initial) = test.start(&mut editor, HotkeyField::Switch);
+        editor.update(request, update).unwrap();
+        let result = test.notice();
+        assert_eq!(result.replaces, initial.id);
+        assert_eq!(result.body, expected);
+
+        notify_keyboard_monitoring_failure(&test.tray).unwrap();
+        let monitoring = test.notice();
+        assert_eq!(monitoring.replaces, 0);
+        assert_ne!(monitoring.id, initial.id);
+        assert_eq!(monitoring.body, "Could not resume keyboard monitoring");
+        assert_eq!(
+            crate::config::load_from(&test.path)
+                .unwrap()
+                .0
+                .hotkeys()
+                .switch,
+            "KEY_F9".parse().unwrap()
+        );
     }
 }
 
@@ -818,7 +869,7 @@ fn send_pause_hotkey(sender: &InputEventSender) {
         (K::KEY_LEFTALT, 0),
     ] {
         assert!(sender.send(InputEventMessage::Keyboard(
-            0,
+            crate::input_events::KeyboardId::initial(0),
             InputEvent::new(EventType::KEY.0, key.0, value),
         )));
     }

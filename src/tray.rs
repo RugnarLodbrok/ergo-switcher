@@ -40,6 +40,7 @@ pub(crate) enum TrayEvent {
     ManualPauseChanged,
     RecordHotkey(HotkeyField, Instant),
     HotkeyUpdate(RecordingRequest, RecordingUpdate),
+    KeyboardMonitoringFailed,
     RecordingNotificationClosed(RecordingRequest, u32),
     PortalSignal(Arc<()>, zbus::Message),
 }
@@ -65,6 +66,10 @@ impl TrayEvents {
 
     pub(crate) fn hotkey_update(&self, request: RecordingRequest, update: RecordingUpdate) {
         let _ = self.0.send(TrayEvent::HotkeyUpdate(request, update));
+    }
+
+    pub(crate) fn keyboard_monitoring_failed(&self) {
+        let _ = self.0.send(TrayEvent::KeyboardMonitoringFailed);
     }
 }
 
@@ -286,6 +291,11 @@ fn maintain_registration(
                     log::warn!("true-switcher: cannot update hotkey notification: {error}");
                 }
             }
+            Ok(TrayEvent::KeyboardMonitoringFailed) => {
+                if let Err(error) = notify_keyboard_monitoring_failure(connection) {
+                    log::warn!("true-switcher: cannot show keyboard monitoring failure: {error}");
+                }
+            }
             Ok(TrayEvent::RecordingNotificationClosed(request, id)) => {
                 editor.dismissed(request, id)
             }
@@ -346,6 +356,14 @@ fn register(connection: &Connection, registered_owner: &mut Option<String>) -> z
 
 fn notify(connection: &Connection, summary: &str, body: &str) -> zbus::Result<()> {
     notify_replacing(connection, 0, summary, body).map(|_| ())
+}
+
+fn notify_keyboard_monitoring_failure(connection: &Connection) -> zbus::Result<()> {
+    notify(
+        connection,
+        "True Switcher",
+        "Could not resume keyboard monitoring",
+    )
 }
 
 fn notify_replacing(

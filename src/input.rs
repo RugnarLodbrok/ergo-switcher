@@ -1,11 +1,9 @@
 use std::collections::BTreeSet;
 use std::io;
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use evdev::{EventType, InputEvent, KeyCode, SynchronizationCode, raw_stream::RawDevice};
+use evdev::{EventType, InputEvent, KeyCode, SynchronizationCode};
 
 mod correction;
 mod device_watch;
@@ -14,13 +12,14 @@ mod hotkey;
 mod hotkey_recording;
 mod interception;
 mod keyboard;
+mod keyboard_reader;
 mod pending;
 mod pointer;
 use pending::PendingSwitch;
 
 use correction::CorrectionState;
 use hotkey::HotkeyMatcher;
-use hotkey_recording::{Capture, Recording};
+use hotkey_recording::{Capture, Phase as RecordingPhase, Recording};
 use interception::InterceptionState;
 #[cfg(test)]
 use interception::Interceptor;
@@ -406,6 +405,9 @@ impl Input {
         self.synchronize_history(state.as_deref());
         let now = Instant::now();
         self.expire_hotkey_recording(now);
+        if state.is_none() {
+            self.try_grab_hotkey_recording();
+        }
         self.update_back_off(now);
         self.lifecycle.check()
     }
@@ -473,21 +475,41 @@ impl Input {
     ) -> ProcessingResult<()> {
         let is_captured = state.as_ref().is_some_and(|state| state.is_captured);
         let at = match &event {
-            InputEventMessage::Keyboard(_, event) => event.instant(),
+            InputEventMessage::Keyboard(id, event) => {
+                if !self.keyboard_input.is_current(*id)
+                    || self.keyboard_input.is_stale(id.index, *event)
+                {
+                    return Ok(());
+                }
+                event.instant()
+            }
             InputEventMessage::PointerPressed(at) => *at,
             _ => Instant::now(),
         };
         self.expire_hotkey_recording(at);
         match event {
-            InputEventMessage::Keyboard(index, event) => {
-                self.process_at(index, event, at, state)?
+            InputEventMessage::Keyboard(id, event) => {
+                if self.keyboard_input.is_current(id)
+                    && !self.keyboard_input.is_stale(id.index, event)
+                {
+                    self.keyboard_input.clear_event_cutoff(id.index);
+                    self.process_at(id.index, event, at, state)?;
+                }
             }
             InputEventMessage::DeviceError(error) => return Err(error.into()),
+            InputEventMessage::KeyboardReadError(id, error) => {
+                if self.keyboard_input.is_current(id) {
+                    return Err(error.into());
+                }
+            }
             InputEventMessage::DevicesChanged(at) => self.devices_changed(at),
-            InputEventMessage::DeviceDisconnected(index, at) => {
+            InputEventMessage::DeviceDisconnected(id, at) => {
+                if !self.keyboard_input.is_current(id) {
+                    return Ok(());
+                }
                 log::info!(
                     "Keyboard disconnected: {}",
-                    self.keyboard_input.path(index).display()
+                    self.keyboard_input.path(id.index).display()
                 );
                 if self.lifecycle == Lifecycle::Running {
                     self.devices_changed(at);
@@ -507,7 +529,7 @@ impl Input {
                     .as_ref()
                     .is_some_and(|recording| at >= recording.request.started_at)
                 {
-                    self.cancel_hotkey_recording(RecordingUpdate::CancelledByUser);
+                    self.finish_hotkey_recording(RecordingUpdate::CancelledByUser);
                 }
             }
             InputEventMessage::MouseMoved(at) => {
@@ -543,7 +565,7 @@ impl Input {
             }
             InputEventMessage::StartHotkeyRecording(request) => {
                 if self.lifecycle == Lifecycle::Running {
-                    self.start_hotkey_recording(request);
+                    self.start_hotkey_recording(request, state.is_none());
                 } else {
                     self.tray_events
                         .hotkey_update(request, RecordingUpdate::Cancelled);
@@ -555,7 +577,7 @@ impl Input {
                     .as_ref()
                     .is_some_and(|recording| recording.request == request)
                 {
-                    self.cancel_hotkey_recording(RecordingUpdate::Cancelled);
+                    self.finish_hotkey_recording(RecordingUpdate::Cancelled);
                 }
             }
             InputEventMessage::CorrectionFinished { result, layout } => {
@@ -612,7 +634,7 @@ impl Input {
     }
 
     fn cancel_processing(&mut self) {
-        self.cancel_hotkey_recording(RecordingUpdate::Cancelled);
+        self.finish_hotkey_recording(RecordingUpdate::Cancelled);
         self.reset_history();
         self.pending.cancel();
         self.correction.request_cancel();
@@ -688,6 +710,7 @@ impl Input {
         }
         let key = KeyCode::new(event.code());
         let value = event.value();
+        let is_intercepting = state.is_some();
         let is_captured = state.as_ref().is_some_and(|state| state.is_captured);
         self.update_back_off(now);
         let is_fresh = value == 1 && !self.keyboard_input.is_key_held(index, key.0);
@@ -704,9 +727,13 @@ impl Input {
             return Ok(());
         }
         let held = self.keyboard_input.modifiers();
-        if self.hotkey_recording.is_some() {
-            if !is_captured && !self.keyboard_input.is_grabbed(index) {
-                self.record_hotkey_event(key, value, is_fresh, held, now);
+        if let Some(recording) = &self.hotkey_recording {
+            match recording.phase {
+                RecordingPhase::Waiting if !is_intercepting => self.try_grab_hotkey_recording(),
+                RecordingPhase::Active(started_at) if now >= started_at => {
+                    self.record_hotkey_event(key, value, is_fresh, held, now);
+                }
+                _ => {}
             }
             return Ok(());
         }
@@ -945,17 +972,68 @@ impl Input {
         Ok(())
     }
 
-    fn start_hotkey_recording(&mut self, request: RecordingRequest) {
-        self.cancel_hotkey_recording(RecordingUpdate::Cancelled);
+    fn start_hotkey_recording(&mut self, request: RecordingRequest, is_interception_idle: bool) {
+        self.finish_hotkey_recording(RecordingUpdate::Cancelled);
         self.request_history_reset();
         self.pending.cancel();
         self.hotkey_matcher = HotkeyMatcher::default();
-        self.hotkey_recording = Some(Recording::new(request, Instant::now()));
+        self.hotkey_recording = Some(Recording::new(request));
+        if !self.keyboard_input.all_released() {
+            self.tray_events
+                .hotkey_update(request, RecordingUpdate::ReleaseKeys);
+        }
+        if is_interception_idle {
+            self.try_grab_hotkey_recording();
+        }
     }
 
-    fn cancel_hotkey_recording(&mut self, update: RecordingUpdate) {
+    fn try_grab_hotkey_recording(&mut self) {
+        if self.lifecycle != Lifecycle::Running || self.correction.is_active() {
+            return;
+        }
+        let Some(recording) = self.hotkey_recording.as_mut() else {
+            return;
+        };
+        if !matches!(recording.phase, RecordingPhase::Waiting) {
+            return;
+        }
+        if Instant::now() >= recording.deadline {
+            self.finish_hotkey_recording(RecordingUpdate::TimedOut);
+            return;
+        }
+        if !self.keyboard_input.all_released() {
+            return;
+        }
+        recording.phase = RecordingPhase::Grabbing;
+        let is_grabbed = self.keyboard_input.has_connections()
+            && (0..self.keyboard_input.len()).all(|index| {
+                self.keyboard_input
+                    .grab(index)
+                    .map_err(|error| {
+                        log::warn!(
+                            "GRAB {}: {error}",
+                            self.keyboard_input.path(index).display()
+                        );
+                    })
+                    .is_ok()
+            });
+        if is_grabbed {
+            recording.activate(Instant::now());
+            self.tray_events
+                .hotkey_update(recording.request, RecordingUpdate::Started);
+        } else {
+            self.finish_hotkey_recording(RecordingUpdate::GrabFailed);
+        }
+    }
+
+    fn finish_hotkey_recording(&mut self, update: RecordingUpdate) {
         if let Some(recording) = self.hotkey_recording.take() {
+            let is_restored = matches!(recording.phase, RecordingPhase::Waiting)
+                || self.keyboard_input.finish_recording();
             self.tray_events.hotkey_update(recording.request, update);
+            if !is_restored {
+                self.tray_events.keyboard_monitoring_failed();
+            }
         }
     }
 
@@ -965,7 +1043,7 @@ impl Input {
             .as_ref()
             .is_some_and(|recording| now >= recording.deadline)
         {
-            self.cancel_hotkey_recording(RecordingUpdate::TimedOut);
+            self.finish_hotkey_recording(RecordingUpdate::TimedOut);
         }
     }
 
@@ -994,14 +1072,13 @@ impl Input {
                 .tray_events
                 .hotkey_update(request, RecordingUpdate::AwaitingModifiers),
             Some(Capture::Accept(hotkey)) => {
-                self.hotkey_recording = None;
                 let update = match self.apply_hotkey(request.field, hotkey) {
                     Ok(()) => RecordingUpdate::Applied(hotkey),
                     Err(error) => RecordingUpdate::Conflict(error),
                 };
-                self.tray_events.hotkey_update(request, update);
+                self.finish_hotkey_recording(update);
             }
-            Some(Capture::Cancel) => self.cancel_hotkey_recording(RecordingUpdate::CancelledByUser),
+            Some(Capture::Cancel) => self.finish_hotkey_recording(RecordingUpdate::CancelledByUser),
             None => {}
         }
     }
@@ -1156,6 +1233,12 @@ impl Input {
     }
 }
 
+impl Drop for Input {
+    fn drop(&mut self) {
+        self.finish_hotkey_recording(RecordingUpdate::Cancelled);
+    }
+}
+
 fn is_shift(key: KeyCode) -> bool {
     matches!(key, KeyCode::KEY_LEFTSHIFT | KeyCode::KEY_RIGHTSHIFT)
 }
@@ -1165,43 +1248,6 @@ fn is_disconnection(error: &io::Error) -> bool {
         error.raw_os_error(),
         Some(nix::libc::ENODEV | nix::libc::ENOENT)
     )
-}
-
-fn start_reader(
-    mut device: RawDevice,
-    path: PathBuf,
-    index: usize,
-    sender: InputEventSender,
-) -> io::Result<()> {
-    thread::Builder::new()
-        .name(format!("input-{}", path.display()))
-        .spawn(move || {
-            loop {
-                match device.fetch_events() {
-                    Ok(events) => {
-                        for event in events {
-                            let message = InputEventMessage::Keyboard(index, event);
-                            if !sender.send(message) {
-                                return;
-                            }
-                        }
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) if is_disconnection(&error) => {
-                        sender.send(InputEventMessage::DeviceDisconnected(index, Instant::now()));
-                        return;
-                    }
-                    Err(error) => {
-                        sender.send(InputEventMessage::DeviceError(io::Error::new(
-                            error.kind(),
-                            format!("{}: {error}", path.display()),
-                        )));
-                        return;
-                    }
-                }
-            }
-        })?;
-    Ok(())
 }
 
 fn is_repair_key(key: KeyCode) -> bool {
@@ -1231,9 +1277,12 @@ fn is_repair_key(key: KeyCode) -> bool {
 pub(crate) mod tests {
     use super::*;
     use crate::hold::HOLD_TIMEOUT;
+    use crate::input_events::KeyboardId;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
     use std::rc::Rc;
+    use std::thread;
 
     const TEST_STEP: Duration = Duration::from_millis(5);
 
@@ -1249,7 +1298,10 @@ pub(crate) mod tests {
                 self.sender
                     .as_ref()
                     .unwrap()
-                    .send(InputEventMessage::Keyboard(self.index, event))
+                    .send(InputEventMessage::Keyboard(
+                        KeyboardId::initial(self.index),
+                        event
+                    ))
             );
         }
 
@@ -1276,6 +1328,7 @@ pub(crate) mod tests {
         is_grab_failed: bool,
         is_repair_release_failed: bool,
         on_grab: Option<InputEventMessage>,
+        held_on_grab: Option<KeyCode>,
     }
 
     struct SimulatedSource(Rc<RefCell<SimulatedKeyboard>>);
@@ -1326,6 +1379,12 @@ pub(crate) mod tests {
             }
             keyboard.is_grabbed = true;
             keyboard.grab_count += 1;
+            if let Some(key) = keyboard.held_on_grab.take() {
+                keyboard.held.insert(key.0);
+                keyboard
+                    .events
+                    .push(InputEvent::new_now(EventType::KEY.0, key.0, 1));
+            }
             if keyboard.is_entry_repeated {
                 keyboard.is_entry_repeated = false;
                 for value in [1, 2, 0] {
@@ -2002,7 +2061,7 @@ patterns = ['^\.тф']
         let worker = thread::spawn(move || {
             for value in [1, 0] {
                 sender.send(InputEventMessage::Keyboard(
-                    0,
+                    KeyboardId::initial(0),
                     InputEvent::new(EventType::KEY.0, KeyCode::KEY_PAUSE.0, value),
                 ));
             }
@@ -2090,7 +2149,10 @@ patterns = ['^\.тф']
             InputEvent::new(EventType::KEY.0, KeyCode::KEY_A.0, 1),
             InputEvent::new(EventType::KEY.0, KeyCode::KEY_LEFTSHIFT.0, 1),
         ]);
-        sender.send(InputEventMessage::DeviceDisconnected(0, Instant::now()));
+        sender.send(InputEventMessage::DeviceDisconnected(
+            KeyboardId::initial(0),
+            Instant::now(),
+        ));
         assert!(matches!(
             interception.wait_for_correction().unwrap_err(),
             ProcessingError::Interrupted
@@ -2151,7 +2213,7 @@ patterns = ['^\.тф']
                 input
                     .process_message(
                         InputEventMessage::Keyboard(
-                            0,
+                            KeyboardId::initial(0),
                             InputEvent::new(EventType::KEY.0, key.0, value),
                         ),
                         None,
@@ -2197,7 +2259,7 @@ patterns = ['^\.тф']
             active: Vec::new(),
         });
         sender.send(InputEventMessage::Keyboard(
-            0,
+            KeyboardId::initial(0),
             InputEvent::new(EventType::KEY.0, KeyCode::KEY_A.0, 1),
         ));
         sender.send(InputEventMessage::LayoutsChanged {
@@ -3912,7 +3974,7 @@ patterns = ['^\.тф']
                 (KeyCode::KEY_SPACE, 0),
             ] {
                 sender.send(InputEventMessage::Keyboard(
-                    0,
+                    KeyboardId::initial(0),
                     InputEvent::new(EventType::KEY.0, key.0, value),
                 ));
             }
@@ -4066,6 +4128,209 @@ file = {path:?}
     }
 
     #[test]
+    fn waits_for_all_keys_with_an_independent_recording_deadline() {
+        use crate::tray::TrayEvent::HotkeyUpdate;
+
+        for action in ["release", "dismiss", "expire"] {
+            let key = KeyCode::KEY_LEFTSHIFT;
+            let source = Rc::new(RefCell::new(SimulatedKeyboard {
+                held: BTreeSet::from([key.0]),
+                ..Default::default()
+            }));
+            let mut input = simulated_input(std::slice::from_ref(&source));
+            let (tray, updates) = TrayEvents::new();
+            input.tray_events = tray;
+            let request =
+                RecordingRequest::new(HotkeyField::Switch, Instant::now() - Duration::from_secs(3));
+            input
+                .process_message(InputEventMessage::StartHotkeyRecording(request), None)
+                .unwrap();
+            let release_deadline = request.started_at + Duration::from_secs(8);
+            assert_eq!(
+                input.hotkey_recording.as_ref().unwrap().deadline,
+                release_deadline
+            );
+            assert_eq!(source.borrow().grab_count, 0);
+            assert!(matches!(updates.try_recv(),
+                Ok(HotkeyUpdate(actual, RecordingUpdate::ReleaseKeys)) if actual == request));
+
+            match action {
+                "release" => {
+                    source.borrow_mut().held.clear();
+                    statistics_event(&mut input, key, 0);
+                    let recording = input.hotkey_recording.as_ref().unwrap();
+                    let RecordingPhase::Active(started) = recording.phase else {
+                        panic!("Expected recording after release");
+                    };
+                    assert_eq!(recording.deadline, started + Duration::from_secs(8));
+                    assert!(recording.deadline > release_deadline);
+                    assert_eq!(source.borrow().grab_count, 1);
+                    assert!(matches!(
+                        updates.try_recv(),
+                        Ok(HotkeyUpdate(_, RecordingUpdate::Started))
+                    ));
+                }
+                "dismiss" => {
+                    input
+                        .process_message(InputEventMessage::CancelHotkeyRecording(request), None)
+                        .unwrap();
+                    assert!(input.hotkey_recording.is_none());
+                    assert_eq!(source.borrow().grab_count, 0);
+                    assert!(matches!(
+                        updates.try_recv(),
+                        Ok(HotkeyUpdate(_, RecordingUpdate::Cancelled))
+                    ));
+                }
+                _ => {
+                    input.expire_hotkey_recording(release_deadline);
+                    assert!(input.hotkey_recording.is_none());
+                    assert_eq!(source.borrow().grab_count, 0);
+                    assert!(matches!(
+                        updates.try_recv(),
+                        Ok(HotkeyUpdate(_, RecordingUpdate::TimedOut))
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partial_hotkey_grab_releases_unprocessed_keys_and_discards_their_events() {
+        use crate::tray::TrayEvent::{HotkeyUpdate, KeyboardMonitoringFailed};
+
+        for ungrab_failures in [0, 1] {
+            let key = KeyCode::KEY_RIGHTALT;
+            let first = Rc::new(RefCell::new(SimulatedKeyboard {
+                held_on_grab: Some(key),
+                ungrab_failures,
+                ..Default::default()
+            }));
+            let second = Rc::new(RefCell::new(SimulatedKeyboard {
+                is_grab_failed: true,
+                ..Default::default()
+            }));
+            let mut input = simulated_input(&[first.clone(), second.clone()]);
+            let (tray, updates) = TrayEvents::new();
+            input.tray_events = tray;
+            let request = RecordingRequest::new(HotkeyField::Switch, Instant::now());
+            input
+                .process_message(InputEventMessage::StartHotkeyRecording(request), None)
+                .unwrap();
+            input.process_available_events(None).unwrap();
+
+            assert!(input.hotkey_recording.is_none());
+            assert_eq!(input.hotkeys, Hotkeys::default());
+            assert!(!input.keyboard_input.is_any_grabbed());
+            assert!(input.keyboard_input.all_released());
+            assert_eq!(first.borrow().writes, [(key, 0, true)]);
+            assert_eq!(first.borrow().ungrab_count, 1);
+            assert_eq!(second.borrow().ungrab_count, 0);
+            assert!(matches!(updates.try_recv(),
+                Ok(HotkeyUpdate(actual, RecordingUpdate::GrabFailed)) if actual == request));
+            if ungrab_failures > 0 {
+                assert!(matches!(updates.try_recv(), Ok(KeyboardMonitoringFailed)));
+            }
+            assert!(updates.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn releases_held_recording_keys_for_every_terminal_result() {
+        use crate::tray::TrayEvent::{HotkeyUpdate, KeyboardMonitoringFailed};
+
+        for (action, ungrab_failures) in [
+            ("accept", 0),
+            ("accept", 1),
+            ("pointer", 1),
+            ("conflict", 0),
+            ("timeout", 0),
+            ("shutdown", 0),
+        ] {
+            let source = Rc::new(RefCell::new(SimulatedKeyboard {
+                ungrab_failures,
+                ..Default::default()
+            }));
+            let mut input = simulated_input(std::slice::from_ref(&source));
+            let (tray, updates) = TrayEvents::new();
+            input.tray_events = tray;
+            let request = RecordingRequest::new(HotkeyField::Switch, Instant::now());
+            input
+                .process_message(InputEventMessage::StartHotkeyRecording(request), None)
+                .unwrap();
+            assert_eq!(source.borrow().grab_count, 1);
+            assert!(matches!(
+                updates.try_recv(),
+                Ok(HotkeyUpdate(_, RecordingUpdate::Started))
+            ));
+            let modifier = KeyCode::KEY_LEFTALT;
+            source.borrow_mut().held.insert(modifier.0);
+            statistics_event(&mut input, modifier, 1);
+            assert!(matches!(
+                updates.try_recv(),
+                Ok(HotkeyUpdate(_, RecordingUpdate::Preview(_)))
+            ));
+
+            let mut expected_releases = vec![(modifier, 0, true)];
+            match action {
+                "accept" | "conflict" => {
+                    let key = if action == "accept" {
+                        KeyCode::KEY_F9
+                    } else {
+                        KeyCode::KEY_PAUSE
+                    };
+                    source.borrow_mut().held.insert(key.0);
+                    statistics_event(&mut input, key, 1);
+                    expected_releases.push((key, 0, true));
+                    expected_releases.sort_by_key(|(key, _, _)| key.0);
+                }
+                "pointer" => {
+                    input
+                        .process_message(InputEventMessage::PointerPressed(Instant::now()), None)
+                        .unwrap();
+                }
+                "timeout" => {
+                    let deadline = input.hotkey_recording.as_ref().unwrap().deadline;
+                    input.expire_hotkey_recording(deadline);
+                }
+                "shutdown" => {
+                    input
+                        .process_message(InputEventMessage::Shutdown(ShutdownReason::Stop), None)
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+
+            assert!(input.hotkey_recording.is_none());
+            assert!(input.keyboard_input.all_released());
+            assert!(!input.keyboard_input.is_any_grabbed());
+            assert_eq!(source.borrow().writes, expected_releases);
+            assert_eq!(source.borrow().ungrab_count, 1);
+            let HotkeyUpdate(actual, result) = updates.try_recv().unwrap() else {
+                panic!("Expected the recording result");
+            };
+            assert_eq!(actual, request);
+            assert!(matches!(
+                (action, result),
+                ("accept", RecordingUpdate::Applied(_))
+                    | ("pointer", RecordingUpdate::CancelledByUser)
+                    | ("conflict", RecordingUpdate::Conflict(_))
+                    | ("timeout", RecordingUpdate::TimedOut)
+                    | ("shutdown", RecordingUpdate::Cancelled)
+            ));
+            let expected = if action == "accept" {
+                "Alt+KEY_F9".parse().unwrap()
+            } else {
+                Hotkeys::default().switch
+            };
+            assert_eq!(input.hotkeys.switch, expected);
+            if ungrab_failures > 0 {
+                assert!(matches!(updates.try_recv(), Ok(KeyboardMonitoringFailed)));
+            }
+            assert!(updates.try_recv().is_err());
+        }
+    }
+
+    #[test]
     fn invalid_teach_key_discards_the_gesture_until_every_key_is_released() {
         use crate::tray::TrayEvent::HotkeyUpdate;
 
@@ -4094,6 +4359,7 @@ file = {path:?}
         assert!(matches!(
             updates.as_slice(),
             [
+                HotkeyUpdate(_, RecordingUpdate::Started),
                 HotkeyUpdate(_, RecordingUpdate::Preview(_)),
                 HotkeyUpdate(_, RecordingUpdate::ModifiersOnly),
             ]
@@ -4225,7 +4491,9 @@ file = {path:?}
         input.tray_events = sender;
         let now = Instant::now();
         let request = RecordingRequest::new(HotkeyField::Teach, now);
-        input.hotkey_recording = Some(Recording::new(request, now));
+        let mut recording = Recording::new(request);
+        recording.activate(now);
+        input.hotkey_recording = Some(recording);
         let deadline = |input: &Input| input.hotkey_recording.as_ref().unwrap().deadline;
         assert_eq!(deadline(&input), now + Duration::from_secs(8));
 
@@ -4676,7 +4944,7 @@ file = {path:?}
         press(&mut input, KeyCode::KEY_C);
         assert!(input.pending.is_dictionary());
         input.begin_correction(1, Some(layout("ru")));
-        input.auto_switch = auto_input_with_patterns("'^ca$'").auto_switch;
+        input.auto_switch = std::mem::take(&mut auto_input_with_patterns("'^ca$'").auto_switch);
         press(&mut input, KeyCode::KEY_A);
         assert!(input.pending.is_none());
     }
@@ -4696,7 +4964,7 @@ file = {path:?}
         press(&mut input, KeyCode::KEY_A);
         assert!(input.pending.is_dictionary());
         sender.send(InputEventMessage::Keyboard(
-            0,
+            KeyboardId::initial(0),
             InputEvent::new(EventType::KEY.0, KeyCode::KEY_APOSTROPHE.0, 1),
         ));
         assert!(Interceptor::enter(&mut input).unwrap().is_none());
@@ -4799,7 +5067,7 @@ file = {path:?}
             .as_ref()
             .unwrap()
             .send(InputEventMessage::Keyboard(
-                0,
+                KeyboardId::initial(0),
                 InputEvent::new(EventType::RELATIVE.0, 0, 1),
             ));
         input.wait_for_keyboard_discovery(TEST_STEP * 3).unwrap();
@@ -4836,7 +5104,7 @@ file = {path:?}
             .as_ref()
             .unwrap()
             .send(InputEventMessage::Keyboard(
-                0,
+                KeyboardId::initial(0),
                 InputEvent::new(
                     EventType::SYNCHRONIZATION.0,
                     SynchronizationCode::SYN_DROPPED.0,
@@ -5104,7 +5372,7 @@ file = {path:?}
         let first = Rc::new(RefCell::new(SimulatedKeyboard {
             is_entry_interrupted: true,
             on_grab: Some(InputEventMessage::Keyboard(
-                0,
+                KeyboardId::initial(0),
                 InputEvent::new(EventType::KEY.0, KeyCode::KEY_KPEQUAL.0, 1),
             )),
             ..Default::default()

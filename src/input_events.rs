@@ -9,10 +9,26 @@ use crate::hotkeys::RecordingRequest;
 use crate::layout::Layout;
 use crate::lifecycle::ShutdownReason;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeyboardId {
+    pub index: usize,
+    pub generation: u64,
+}
+
+impl KeyboardId {
+    pub(crate) fn initial(index: usize) -> Self {
+        Self {
+            index,
+            generation: 0,
+        }
+    }
+}
+
 pub enum InputEventMessage {
-    Keyboard(usize, InputEvent),
+    Keyboard(KeyboardId, InputEvent),
     DeviceError(io::Error),
-    DeviceDisconnected(usize, Instant),
+    KeyboardReadError(KeyboardId, io::Error),
+    DeviceDisconnected(KeyboardId, Instant),
     DevicesChanged(Instant),
     Shutdown(ShutdownReason),
     FocusChanged,

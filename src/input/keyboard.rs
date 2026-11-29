@@ -3,19 +3,55 @@ use std::fs::OpenOptions;
 use std::io;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use evdev::{EventType, InputEvent, KeyCode, SynchronizationCode, raw_stream::RawDevice};
 
-use super::{is_shift, start_reader};
+use super::is_shift;
+use super::keyboard_reader::Reader;
 use crate::hold::HoldDetector;
 use crate::hotkeys::Modifiers;
-use crate::input_events::InputEventSender;
+use crate::input_events::{InputEventSender, KeyboardId};
 
 struct Keyboard {
     path: PathBuf,
-    device: Box<dyn Source>,
+    generation: u64,
+    connection: Option<Connection>,
     held: BTreeSet<u16>,
+    ignore_through: Option<SystemTime>,
+}
+
+struct Connection {
+    // Join the reader and close its duplicate before closing the device.
+    _reader: Option<Reader>,
+    device: Box<dyn Source>,
+}
+
+impl Keyboard {
+    fn is_grabbed(&self) -> bool {
+        self.connection
+            .as_ref()
+            .is_some_and(|connection| connection.device.is_grabbed())
+    }
+
+    fn ungrab(&mut self) -> io::Result<()> {
+        let Some(connection) = &mut self.connection else {
+            return Ok(());
+        };
+        if !connection.device.is_grabbed() {
+            return Ok(());
+        }
+        match connection.device.ungrab() {
+            Ok(()) => {
+                log::debug!("UNGRAB {}", self.path.display());
+                Ok(())
+            }
+            Err(error) => {
+                log::error!("UNGRAB {}: {error}", self.path.display());
+                Err(error)
+            }
+        }
+    }
 }
 
 pub(super) trait Source {
@@ -52,24 +88,39 @@ impl Source for RawDevice {
 pub(super) struct KeyboardInput {
     keyboards: Vec<Keyboard>,
     holds: HoldDetector,
+    sender: Option<InputEventSender>,
 }
 
 impl KeyboardInput {
     pub(super) fn open(&mut self, path: PathBuf, sender: &InputEventSender) -> io::Result<()> {
-        let device = open_device(&path)?;
-        let held: BTreeSet<_> = device.get_key_state()?.iter().map(|key| key.0).collect();
-        self.holds
-            .snapshot(self.keyboards.len(), &held, Instant::now());
-        log::debug!("OPEN {} {:?}", path.display(), device.name());
-        log::trace!("OPEN {} held={held:?}", path.display());
-        let reader = RawDevice::from_fd(device.as_fd().try_clone_to_owned()?)?;
-        start_reader(reader, path.clone(), self.keyboards.len(), sender.clone())?;
+        let id = KeyboardId::initial(self.keyboards.len());
+        let (connection, held) = open_connection(&path, id, sender)?;
+        self.holds.snapshot(id.index, &held, Instant::now());
         self.keyboards.push(Keyboard {
             path,
-            device: Box::new(device),
+            generation: id.generation,
+            connection: Some(connection),
             held,
+            ignore_through: None,
         });
+        self.sender = Some(sender.clone());
         Ok(())
+    }
+
+    pub(super) fn is_current(&self, id: KeyboardId) -> bool {
+        self.keyboards.get(id.index).is_some_and(|keyboard| {
+            keyboard.generation == id.generation && keyboard.connection.is_some()
+        })
+    }
+
+    pub(super) fn is_stale(&self, index: usize, event: InputEvent) -> bool {
+        self.keyboards[index]
+            .ignore_through
+            .is_some_and(|cutoff| event.timestamp() <= cutoff)
+    }
+
+    pub(super) fn clear_event_cutoff(&mut self, index: usize) {
+        self.keyboards[index].ignore_through = None;
     }
 
     fn track_key(&mut self, index: usize, event: InputEvent) {
@@ -80,7 +131,7 @@ impl KeyboardInput {
             "EVDEV {} {key:?} value={value} kernel_time={:?} grabbed={}",
             keyboard.path.display(),
             event.timestamp(),
-            keyboard.device.is_grabbed()
+            keyboard.is_grabbed()
         );
         match value {
             0 => {
@@ -100,12 +151,15 @@ impl KeyboardInput {
         value: i32,
     ) -> io::Result<()> {
         let keyboard = &mut self.keyboards[index];
+        let Some(connection) = &mut keyboard.connection else {
+            return Ok(());
+        };
         log::trace!(
             "SOURCE_WRITE attempt {} {key:?} value={value} grabbed={}",
             keyboard.path.display(),
-            keyboard.device.is_grabbed()
+            connection.device.is_grabbed()
         );
-        let result = keyboard.device.send(&[
+        let result = connection.device.send(&[
             InputEvent::new(EventType::KEY.0, key.0, value),
             InputEvent::new(
                 EventType::SYNCHRONIZATION.0,
@@ -177,14 +231,18 @@ impl KeyboardInput {
     }
 
     pub(super) fn is_grabbed(&self, index: usize) -> bool {
-        self.keyboards[index].device.is_grabbed()
+        self.keyboards[index].is_grabbed()
+    }
+
+    pub(super) fn has_connections(&self) -> bool {
+        self.keyboards
+            .iter()
+            .any(|keyboard| keyboard.connection.is_some())
     }
 
     #[cfg(test)]
     pub(super) fn is_any_grabbed(&self) -> bool {
-        self.keyboards
-            .iter()
-            .any(|keyboard| keyboard.device.is_grabbed())
+        self.keyboards.iter().any(Keyboard::is_grabbed)
     }
 
     pub(super) fn hold_deadline(&self) -> Option<Instant> {
@@ -203,33 +261,97 @@ impl KeyboardInput {
 
     pub(super) fn snapshot(&mut self, index: usize) -> io::Result<&BTreeSet<u16>> {
         let keyboard = &mut self.keyboards[index];
-        keyboard.held = keyboard.device.keys()?;
+        if let Some(connection) = &keyboard.connection {
+            keyboard.held = connection.device.keys()?;
+        }
         self.holds.snapshot(index, &keyboard.held, Instant::now());
         Ok(&keyboard.held)
     }
 
     pub(super) fn grab(&mut self, index: usize) -> io::Result<()> {
         let keyboard = &mut self.keyboards[index];
-        keyboard.device.grab()?;
-        log::debug!("GRAB {}", keyboard.path.display());
+        if let Some(connection) = &mut keyboard.connection {
+            connection.device.grab()?;
+            log::debug!("GRAB {}", keyboard.path.display());
+        }
         Ok(())
     }
 
     pub(super) fn ungrab(&mut self) -> io::Result<()> {
         let mut error = None;
         for keyboard in &mut self.keyboards {
-            if keyboard.device.is_grabbed() {
-                let result = keyboard.device.ungrab();
-                if result.is_ok() {
-                    log::debug!("UNGRAB {}", keyboard.path.display());
-                }
-                if let Err(err) = result {
-                    log::error!("UNGRAB {}: {err}", keyboard.path.display());
-                    error.get_or_insert(err);
-                }
+            if let Err(err) = keyboard.ungrab() {
+                error.get_or_insert(err);
             }
         }
         error.map_or(Ok(()), Err)
+    }
+
+    pub(super) fn finish_recording(&mut self) -> bool {
+        let mut failed = Vec::new();
+        for index in 0..self.len() {
+            if self.is_grabbed(index) {
+                self.release_recording_keys(index);
+                // Discard queued recording input and injected releases after returning to normal input.
+                self.keyboards[index].ignore_through = Some(SystemTime::now());
+                if self.keyboards[index].ungrab().is_err() {
+                    failed.push(index);
+                }
+            }
+        }
+        self.recover_after_ungrab(failed)
+    }
+
+    fn release_recording_keys(&mut self, index: usize) {
+        if let Err(error) = self.snapshot(index) {
+            log::warn!("SNAPSHOT {}: {error}", self.path(index).display());
+        }
+        for code in self.keyboards[index].held.clone() {
+            let key = KeyCode::new(code);
+            if let Err(error) = self.write_source(index, key, 0) {
+                log::warn!("RELEASE {} {key:?}: {error}", self.path(index).display());
+            }
+        }
+    }
+
+    pub(super) fn recover_after_ungrab(&mut self, failed: Vec<usize>) -> bool {
+        let sender = self.sender.clone();
+        let mut is_restored = true;
+        for index in failed {
+            let result = self.reopen(index, |path, id| {
+                let sender = sender
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("Keyboard reader channel unavailable"))?;
+                open_connection(path, id, sender)
+            });
+            if let Err(error) = result {
+                is_restored = false;
+                log::error!("REOPEN {}: {error}", self.path(index).display());
+            }
+        }
+        is_restored
+    }
+
+    fn reopen(
+        &mut self,
+        index: usize,
+        open: impl FnOnce(&Path, KeyboardId) -> io::Result<(Connection, BTreeSet<u16>)>,
+    ) -> io::Result<()> {
+        let keyboard = &mut self.keyboards[index];
+        keyboard.generation += 1;
+        drop(keyboard.connection.take());
+        keyboard.held.clear();
+        keyboard.ignore_through = None;
+        self.holds.snapshot(index, &keyboard.held, Instant::now());
+        let id = KeyboardId {
+            index,
+            generation: keyboard.generation,
+        };
+        let (connection, held) = open(&keyboard.path, id)?;
+        self.holds.snapshot(index, &held, Instant::now());
+        keyboard.connection = Some(connection);
+        keyboard.held = held;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -237,11 +359,41 @@ impl KeyboardInput {
         let mut input = Self::default();
         for (path, device, held) in sources {
             input.holds.snapshot(input.len(), &held, Instant::now());
-            input.keyboards.push(Keyboard { path, device, held });
+            input.keyboards.push(Keyboard {
+                path,
+                generation: 0,
+                connection: Some(Connection {
+                    _reader: None,
+                    device,
+                }),
+                held,
+                ignore_through: None,
+            });
         }
         input
     }
 }
+
+fn open_connection(
+    path: &Path,
+    id: KeyboardId,
+    sender: &InputEventSender,
+) -> io::Result<(Connection, BTreeSet<u16>)> {
+    let device = open_device(path)?;
+    let held = device.keys()?;
+    log::debug!("OPEN {} {:?}", path.display(), device.name());
+    log::trace!("OPEN {} held={held:?}", path.display());
+    let reader = RawDevice::from_fd(device.as_fd().try_clone_to_owned()?)?;
+    let reader = Reader::start(reader, path, id, sender.clone())?;
+    Ok((
+        Connection {
+            _reader: Some(reader),
+            device: Box::new(device),
+        },
+        held,
+    ))
+}
+
 fn open_device(path: &Path) -> io::Result<RawDevice> {
     let file = OpenOptions::new()
         .read(true)
@@ -251,4 +403,91 @@ fn open_device(path: &Path) -> io::Result<RawDevice> {
             log::warn!("{} requires read/write access: {error}", path.display());
         })?;
     RawDevice::try_from(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::keyboard_reader::wait_for_input;
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    struct TestSource {
+        _fd: UnixStream,
+    }
+
+    impl Source for TestSource {
+        fn keys(&self) -> io::Result<BTreeSet<u16>> {
+            Ok(BTreeSet::new())
+        }
+
+        fn send(&mut self, _: &[InputEvent]) -> io::Result<()> {
+            unreachable!()
+        }
+
+        fn grab(&mut self) -> io::Result<()> {
+            unreachable!()
+        }
+
+        fn ungrab(&mut self) -> io::Result<()> {
+            unreachable!()
+        }
+
+        fn is_grabbed(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn reopen_wakes_idle_reader_and_closes_both_descriptors_before_opening() {
+        let (device, mut peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let reader_device = device.try_clone().unwrap();
+        let reader = Reader::spawn("idle keyboard reader".into(), move |stop| {
+            assert!(!wait_for_input(reader_device.as_fd(), &stop).unwrap());
+        })
+        .unwrap();
+        let old = KeyboardId::initial(0);
+        let current = KeyboardId {
+            index: 0,
+            generation: 1,
+        };
+        let mut input = KeyboardInput::from_sources(vec![(
+            PathBuf::from("keyboard"),
+            Box::new(TestSource { _fd: device }),
+            BTreeSet::from([KeyCode::KEY_LEFTALT.0]),
+        )]);
+        input.keyboards[0].connection.as_mut().unwrap()._reader = Some(reader);
+        assert!(input.is_current(old));
+
+        let held = BTreeSet::from([KeyCode::KEY_A.0]);
+        input
+            .reopen(0, |path, id| {
+                assert_eq!(path, Path::new("keyboard"));
+                assert_eq!(id, current);
+                assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+                let (device, _) = UnixStream::pair()?;
+                Ok((
+                    Connection {
+                        _reader: None,
+                        device: Box::new(TestSource { _fd: device }),
+                    },
+                    held.clone(),
+                ))
+            })
+            .unwrap();
+        assert!(!input.is_current(old));
+        assert!(input.is_current(current));
+        assert_eq!(input.keyboards[0].held, held);
+
+        assert!(
+            input
+                .reopen(0, |_, _| Err(io::ErrorKind::NotFound.into()))
+                .is_err()
+        );
+        assert!(!input.is_current(current));
+        assert!(!input.has_connections());
+        assert!(input.all_released());
+    }
 }

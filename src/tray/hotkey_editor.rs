@@ -26,6 +26,8 @@ const SAVED: &str = "✓ Saved";
 const SAVE_FAILED: &str = "Applied for this session · Save failed";
 const CANCELLED: &str = "Cancelled";
 const INACTIVITY_CANCELLED: &str = "Cancelled due to inactivity";
+const RELEASE_KEYS: &str = "Please release all keys";
+const GRAB_FAILED: &str = "Could not grab keyboard";
 
 pub(super) struct HotkeyEditor<'a> {
     connection: &'a Connection,
@@ -97,6 +99,8 @@ impl<'a> HotkeyEditor<'a> {
             return Ok(());
         }
         let preview = match &update {
+            RecordingUpdate::ReleaseKeys => Some(RELEASE_KEYS.into()),
+            RecordingUpdate::Started => Some(prompt(request.field)),
             RecordingUpdate::Preview(hotkey) => {
                 let hint = if request.field == HotkeyField::Teach {
                     RELEASE_TO_SAVE
@@ -131,10 +135,13 @@ impl<'a> HotkeyEditor<'a> {
             RecordingUpdate::TimedOut => {
                 notification.replace(INACTIVITY_CANCELLED, RESULT_TIMEOUT_MS)
             }
+            RecordingUpdate::GrabFailed => notification.replace(GRAB_FAILED, RESULT_TIMEOUT_MS),
             RecordingUpdate::Conflict(error) => {
                 notification.replace(&escape(&error), DEFAULT_NOTIFICATION_TIMEOUT)
             }
             RecordingUpdate::Preview(_)
+            | RecordingUpdate::ReleaseKeys
+            | RecordingUpdate::Started
             | RecordingUpdate::ModifiersOnly
             | RecordingUpdate::AwaitingModifiers => {
                 unreachable!("preview handled before taking notification")
@@ -180,16 +187,11 @@ impl RecordingNotification {
             NOTIFICATION_CLOSED,
         );
         let proxy = Proxy::new_owned(connection.clone(), owner, NOTIFICATIONS_PATH, NOTIFICATIONS)?;
-        let prompt = if request.field == HotkeyField::Teach {
-            PRESS_MODIFIERS
-        } else {
-            PRESS_HOTKEY
-        };
         let id = super::send_notification(
             &proxy,
             0,
             hotkey_label(request.field),
-            &body(prompt, CANCEL_HINT),
+            "",
             PERSISTENT_TIMEOUT,
         )?;
         Ok(Self {
@@ -219,6 +221,15 @@ impl RecordingNotification {
         }
         Ok(())
     }
+}
+
+fn prompt(field: HotkeyField) -> String {
+    let prompt = if field == HotkeyField::Teach {
+        PRESS_MODIFIERS
+    } else {
+        PRESS_HOTKEY
+    };
+    body(prompt, CANCEL_HINT)
 }
 
 fn body(line: &str, status: &str) -> String {
