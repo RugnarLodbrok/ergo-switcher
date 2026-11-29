@@ -55,6 +55,7 @@ pub struct GeneralConfiguration {
     pub pattern_switch: bool,
     pub mouse_motion_pause_ms: u64,
     pub auto_switch_sound: bool,
+    pub auto_switch_toggle_sound: bool,
 }
 
 impl Default for GeneralConfiguration {
@@ -66,6 +67,7 @@ impl Default for GeneralConfiguration {
             pattern_switch: false,
             mouse_motion_pause_ms: DEFAULT_MOUSE_MOTION_PAUSE_MS,
             auto_switch_sound: true,
+            auto_switch_toggle_sound: true,
         }
     }
 }
@@ -143,6 +145,7 @@ pub(crate) struct RuntimeSettings {
     pub(crate) is_pattern_switch: bool,
     pub(crate) is_manual_switch_sound: bool,
     pub(crate) is_auto_switch_sound: bool,
+    pub(crate) is_auto_switch_toggle_sound: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -151,6 +154,7 @@ pub(crate) enum RuntimeSetting {
     PatternSwitch,
     ManualSwitchSound,
     AutoSwitchSound,
+    AutoSwitchToggleSound,
 }
 
 impl RuntimeSettings {
@@ -160,6 +164,7 @@ impl RuntimeSettings {
             RuntimeSetting::PatternSwitch => &mut self.is_pattern_switch,
             RuntimeSetting::ManualSwitchSound => &mut self.is_manual_switch_sound,
             RuntimeSetting::AutoSwitchSound => &mut self.is_auto_switch_sound,
+            RuntimeSetting::AutoSwitchToggleSound => &mut self.is_auto_switch_toggle_sound,
         }
     }
 
@@ -177,6 +182,7 @@ impl RuntimeSetting {
             Self::PatternSwitch => "pattern_switch",
             Self::ManualSwitchSound => "manual_switch_sound",
             Self::AutoSwitchSound => "auto_switch_sound",
+            Self::AutoSwitchToggleSound => "auto_switch_toggle_sound",
         }
     }
 }
@@ -188,6 +194,7 @@ impl From<&Configuration> for RuntimeSettings {
             is_pattern_switch: config.general.pattern_switch,
             is_manual_switch_sound: config.general.manual_switch_sound,
             is_auto_switch_sound: config.general.auto_switch_sound,
+            is_auto_switch_toggle_sound: config.general.auto_switch_toggle_sound,
         }
     }
 }
@@ -505,21 +512,29 @@ pub fn load() -> Result<(Configuration, ConfigurationFile), String> {
     load_from(&config_path()?)
 }
 
-pub(crate) fn load_for_startup() -> Result<(Configuration, ConfigurationFile), String> {
+pub(crate) fn load_for_startup()
+-> Result<(Configuration, ConfigurationFile, crate::sound::Sound), String> {
     load_for_startup_from(&config_path()?)
 }
 
-fn load_for_startup_from(path: &Path) -> Result<(Configuration, ConfigurationFile), String> {
+fn load_for_startup_from(
+    path: &Path,
+) -> Result<(Configuration, ConfigurationFile, crate::sound::Sound), String> {
     let config_result = initialize_file(path, DEFAULT_CONFIG);
     let sources_path = path.with_file_name(DICT_SOURCES_FILE);
     if let Err(error) = initialize_file(&sources_path, DEFAULT_DICT_SOURCES) {
         log::warn!("Cannot initialize {}: {error}", sources_path.display());
     }
+    let sound = crate::sound::Sound::load(
+        path.parent()
+            .expect("configuration path includes a directory"),
+    );
     config_result.map_err(|error| format!("Cannot initialize {}: {error}", path.display()))?;
-    load_from(path)
+    let (config, file) = load_from(path)?;
+    Ok((config, file, sound))
 }
 
-fn initialize_file(path: &Path, contents: &str) -> io::Result<()> {
+pub(crate) fn initialize_file(path: &Path, contents: &str) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => return Err(io::ErrorKind::IsADirectory.into()),
         Ok(_) => return Ok(()),
@@ -588,6 +603,7 @@ fn validate_config_paths(document: &DocumentMut) -> Result<(), String> {
                 "pattern_switch",
                 "mouse_motion_pause_ms",
                 "auto_switch_sound",
+                RuntimeSetting::AutoSwitchToggleSound.key(),
             ],
         ),
         (
@@ -641,11 +657,17 @@ mod tests {
         assert!(load_from(&path).is_err());
         assert!(!path.parent().unwrap().exists());
 
-        let (config, _) = load_for_startup_from(&path).unwrap();
+        let (config, _, _) = load_for_startup_from(&path).unwrap();
         assert_eq!(config.hotkeys(), Hotkeys::default());
         assert!(!config.general.auto_switch);
         assert_eq!(fs::read_to_string(path).unwrap(), DEFAULT_CONFIG);
         assert_eq!(fs::read_to_string(sources).unwrap(), DEFAULT_DICT_SOURCES);
+        assert!(
+            home.path()
+                .join(CONFIG_DIRECTORY)
+                .join("sounds.toml")
+                .is_file()
+        );
     }
 
     #[test]
@@ -667,7 +689,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&sources).unwrap(), custom_sources);
 
         fs::remove_file(&sources).unwrap();
-        let (config, _) = load_for_startup_from(&path).unwrap();
+        let (config, _, _) = load_for_startup_from(&path).unwrap();
         assert_eq!(config.hotkeys().switch, Hotkey::plain(KeyCode::KEY_F12));
         assert_eq!(fs::read_to_string(path).unwrap(), custom_config);
         assert_eq!(fs::read_to_string(sources).unwrap(), DEFAULT_DICT_SOURCES);
@@ -1083,6 +1105,7 @@ mod tests {
         assert!(!config.general.auto_switch);
         assert!(!config.general.pattern_switch);
         assert!(config.general.auto_switch_sound);
+        assert!(config.general.auto_switch_toggle_sound);
         assert!(config.switch_rules.is_empty());
         assert!(
             from_contents("hotkeys.switch_key = 'KEY_F12'\ngeneral.manual_switch_sound = true")
@@ -1105,6 +1128,21 @@ mod tests {
         ] {
             assert!(from_contents(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn auto_switch_toggle_sound_accepts_only_booleans() {
+        let config = from_contents(
+            "hotkeys.switch_key = 'KEY_F12'\ngeneral.auto_switch_toggle_sound = false",
+        )
+        .unwrap();
+        assert!(!config.general.auto_switch_toggle_sound);
+        let error = from_contents(
+            "hotkeys.switch_key = 'KEY_F12'\ngeneral.auto_switch_toggle_sound = 'true'",
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("auto_switch_toggle_sound"), "{error}");
     }
 
     #[test]

@@ -20,7 +20,7 @@ struct Correction {
     words: Vec<word::Word>,
     target: Option<Arc<layout::Layout>>,
     mode: SwitchMode,
-    is_sound_enabled: bool,
+    sound: Option<sound::Signal>,
     is_learning: bool,
     triggered_at: Option<Instant>,
 }
@@ -34,9 +34,13 @@ impl Correction {
             mode: request.mode,
             is_learning: request.is_learning,
             triggered_at: request.triggered_at,
-            is_sound_enabled: match request.mode {
-                SwitchMode::Pattern | SwitchMode::Auto => settings.is_auto_switch_sound,
-                SwitchMode::Manual => settings.is_manual_switch_sound,
+            sound: match request.mode {
+                SwitchMode::Pattern | SwitchMode::Auto => settings
+                    .is_auto_switch_sound
+                    .then_some(sound::Signal::AutoSwitch),
+                SwitchMode::Manual => settings
+                    .is_manual_switch_sound
+                    .then_some(sound::Signal::ManualSwitch),
             },
         }
     }
@@ -192,8 +196,8 @@ impl Switcher {
                 (None, None) => desktop.switch_to_next_layout(),
             },
             || {
-                if correction.is_sound_enabled {
-                    sound.play();
+                if let Some(signal) = correction.sound {
+                    sound.play(signal);
                 }
             },
             || {
@@ -408,7 +412,7 @@ mod tests {
     #[test]
     fn correction_uses_each_runtime_sound_setting_independently() {
         let mut settings = RuntimeSettings::default();
-        let is_enabled = |mode, settings| {
+        let signal = |mode, settings| {
             Correction::from_request(
                 input::SwitchRequest {
                     previous: None,
@@ -420,20 +424,29 @@ mod tests {
                 },
                 settings,
             )
-            .is_sound_enabled
+            .sound
         };
-        assert!(!is_enabled(SwitchMode::Manual, settings));
-        assert!(!is_enabled(SwitchMode::Pattern, settings));
-        assert!(!is_enabled(SwitchMode::Auto, settings));
+        assert_eq!(signal(SwitchMode::Manual, settings), None);
+        assert_eq!(signal(SwitchMode::Pattern, settings), None);
+        assert_eq!(signal(SwitchMode::Auto, settings), None);
         settings.toggle(RuntimeSetting::ManualSwitchSound);
-        assert!(is_enabled(SwitchMode::Manual, settings));
-        assert!(!is_enabled(SwitchMode::Pattern, settings));
-        assert!(!is_enabled(SwitchMode::Auto, settings));
+        assert_eq!(
+            signal(SwitchMode::Manual, settings),
+            Some(sound::Signal::ManualSwitch)
+        );
+        assert_eq!(signal(SwitchMode::Pattern, settings), None);
+        assert_eq!(signal(SwitchMode::Auto, settings), None);
         settings.toggle(RuntimeSetting::ManualSwitchSound);
         settings.toggle(RuntimeSetting::AutoSwitchSound);
-        assert!(!is_enabled(SwitchMode::Manual, settings));
-        assert!(is_enabled(SwitchMode::Pattern, settings));
-        assert!(is_enabled(SwitchMode::Auto, settings));
+        assert_eq!(signal(SwitchMode::Manual, settings), None);
+        assert_eq!(
+            signal(SwitchMode::Pattern, settings),
+            Some(sound::Signal::AutoSwitch)
+        );
+        assert_eq!(
+            signal(SwitchMode::Auto, settings),
+            Some(sound::Signal::AutoSwitch)
+        );
     }
 
     #[test]
@@ -452,7 +465,7 @@ mod tests {
                 }],
                 ..Default::default()
             }],
-            is_sound_enabled: false,
+            sound: None,
             is_learning: false,
             triggered_at: None,
         };

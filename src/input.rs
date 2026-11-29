@@ -36,6 +36,7 @@ use crate::input_events::{InputEventMessage, InputEventSender, InputEvents};
 use crate::key_codes::is_text_key;
 use crate::layout::Layout;
 use crate::lifecycle::{Lifecycle, ProcessingError, ProcessingResult, ShutdownReason};
+use crate::sound::{Signal, Sound};
 use crate::switch_rules::{AutoSwitch, AutoSwitchDecision, AutoSwitchKind};
 use crate::tray::TrayEvents;
 use crate::word::ChainMember;
@@ -121,6 +122,7 @@ pub struct Input {
     statistics: Option<crate::statistics::Statistics>,
     auto_switch: AutoSwitch,
     settings: RuntimeSettings,
+    sound: Sound,
     layout: Option<Arc<crate::layout::Layout>>,
     observed_layout: Option<Arc<crate::layout::Layout>>,
     events: InputEvents,
@@ -143,6 +145,7 @@ impl Input {
         statistics: crate::statistics::Statistics,
         auto_switch: AutoSwitch,
         tray_events: TrayEvents,
+        sound: Sound,
     ) -> io::Result<Self> {
         let mut input = Self {
             keyboard_input: KeyboardInput::default(),
@@ -151,6 +154,7 @@ impl Input {
             statistics: Some(statistics),
             auto_switch,
             settings: config.into(),
+            sound,
             layout: None,
             observed_layout: None,
             events,
@@ -543,15 +547,26 @@ impl Input {
     }
 
     fn toggle_setting(&mut self, setting: RuntimeSetting) {
-        if self.settings.toggle(setting) {
-            return;
-        }
+        let is_enabled = self.settings.toggle(setting);
         let kind = match setting {
-            RuntimeSetting::AutoSwitch => AutoSwitchKind::Dictionary,
+            RuntimeSetting::AutoSwitch => {
+                if self.settings.is_auto_switch_toggle_sound {
+                    self.sound.play(if is_enabled {
+                        Signal::AutoSwitchEnabled
+                    } else {
+                        Signal::AutoSwitchDisabled
+                    });
+                }
+                AutoSwitchKind::Dictionary
+            }
             RuntimeSetting::PatternSwitch => AutoSwitchKind::Regex,
-            RuntimeSetting::ManualSwitchSound | RuntimeSetting::AutoSwitchSound => return,
+            RuntimeSetting::ManualSwitchSound
+            | RuntimeSetting::AutoSwitchSound
+            | RuntimeSetting::AutoSwitchToggleSound => return,
         };
-        self.pending.cancel_auto_kind(kind);
+        if !is_enabled {
+            self.pending.cancel_auto_kind(kind);
+        }
     }
 
     pub fn devices_changed(&mut self, at: Instant) {
@@ -1356,6 +1371,7 @@ pub(crate) mod tests {
                 is_pattern_switch: true,
                 ..RuntimeSettings::default()
             },
+            sound: Sound::test_channel().0,
             layout: None,
             observed_layout: None,
             events,
@@ -1368,6 +1384,22 @@ pub(crate) mod tests {
             is_backing_off: false,
             mouse_motion_pause: Duration::from_millis(crate::config::DEFAULT_MOUSE_MOTION_PAUSE_MS),
             last_mouse_motion: None,
+        }
+    }
+
+    pub(crate) fn run_runtime_settings(
+        events: InputEvents,
+        settings: RuntimeSettings,
+        sound: Sound,
+    ) -> ShutdownReason {
+        let mut input = simulated_input(&[]);
+        input.pending.cancel();
+        input.events = events;
+        input.settings = settings;
+        input.sound = sound;
+        match input.next_request().unwrap() {
+            InputRequest::Shutdown(reason) => reason,
+            InputRequest::Switch => panic!("Unexpected correction request"),
         }
     }
 
@@ -4279,6 +4311,24 @@ file = {path:?}
             Ok(crate::tray::TrayEvent::ToggleAutoSwitch)
         ));
         assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn disabled_toggle_sound_is_silent_in_both_directions() {
+        let mut input = simulated_input(&[]);
+        let (sound, signals) = Sound::test_channel();
+        input.sound = sound;
+        for is_enabled in [false, true] {
+            let (reply, settings) = std::sync::mpsc::channel();
+            input
+                .process_message(
+                    InputEventMessage::ToggleSetting(RuntimeSetting::AutoSwitch, reply),
+                    None,
+                )
+                .unwrap();
+            assert_eq!(settings.try_recv().unwrap().is_auto_switch, is_enabled);
+            assert!(signals.try_recv().is_err());
+        }
     }
 
     #[test]

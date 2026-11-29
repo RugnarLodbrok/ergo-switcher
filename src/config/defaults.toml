@@ -10,6 +10,9 @@ log_level = "info"
 manual_switch_sound = false
 auto_switch_sound = true
 
+# Play a sound when dictionary auto-switch is enabled or disabled.
+auto_switch_toggle_sound = true
+
 # Enable regex-based corrections after adding rules under [[switch_rules]].
 pattern_switch = false
 

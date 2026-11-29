@@ -1,0 +1,27 @@
+[manual_switch]
+volume = 0.2
+notes = [
+  { frequency_hz = 880, duration_ms = 90, fade_in_ms = 10, fade_out_ms = 25 },
+]
+
+[auto_switch]
+volume = 0.2
+notes = [
+  { frequency_hz = 880, duration_ms = 90, fade_in_ms = 10, fade_out_ms = 25 },
+]
+
+[auto_switch_disabled]
+volume = 0.2
+pause_ms = 8
+notes = [
+  { frequency_hz = 880, duration_ms = 60, fade_in_ms = 10, fade_out_ms = 25 },
+  { frequency_hz = 660, duration_ms = 60, fade_in_ms = 10, fade_out_ms = 25 },
+]
+
+[auto_switch_enabled]
+volume = 0.2
+pause_ms = 8
+notes = [
+  { frequency_hz = 660, duration_ms = 60, fade_in_ms = 10, fade_out_ms = 25 },
+  { frequency_hz = 880, duration_ms = 60, fade_in_ms = 10, fade_out_ms = 25 },
+]

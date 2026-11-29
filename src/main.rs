@@ -36,7 +36,7 @@ const KEYBOARD_DISCOVERY_DELAY: Duration = Duration::from_millis(500);
 fn run() -> io::Result<ShutdownReason> {
     let (sender, events) = input_events::InputEvents::new();
     lifecycle::start_signals(sender.clone())?;
-    let (mut config, config_file, auto_switch) = match prepare_configuration() {
+    let (mut config, config_file, auto_switch, sound) = match prepare_configuration() {
         Ok(prepared) => prepared,
         Err(error) => {
             log::error!("true-switcher: {error}");
@@ -61,7 +61,6 @@ fn run() -> io::Result<ShutdownReason> {
     let desktop = kde::KdePlasma::new()?;
     let keyboard = output::KeyboardOutput::new()?;
     let statistics = statistics::Statistics::start();
-    let sound = sound::Sound::default();
 
     let _focus_service = focus::FocusService::start(sender.clone())?;
     let layouts = kde::LayoutTracker::start(sender.clone());
@@ -73,6 +72,7 @@ fn run() -> io::Result<ShutdownReason> {
         statistics.clone(),
         auto_switch,
         tray_events,
+        sound.clone(),
     )?;
 
     let mut switcher = Switcher {
@@ -109,14 +109,15 @@ fn prepare_configuration() -> Result<
         config::Configuration,
         config::ConfigurationFile,
         switch_rules::AutoSwitch,
+        sound::Sound,
     ),
     String,
 > {
-    config::load_for_startup().and_then(|(config, file)| {
+    config::load_for_startup().and_then(|(config, file, sound)| {
         let learned = learned_rules::LearnedRules::load(file.learned_rules_path())
             .map_err(|error| format!("Configuration: {error}"))?;
         switch_rules::AutoSwitch::new(&config, file.directory(), learned)
-            .map(|auto_switch| (config, file, auto_switch))
+            .map(|auto_switch| (config, file, auto_switch, sound))
             .map_err(|error| format!("Configuration: {error}"))
     })
 }

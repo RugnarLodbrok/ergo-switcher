@@ -32,12 +32,9 @@ const HOTKEY_ITEMS: [(i32, HotkeyField); 3] = [
     (21, HotkeyField::Teach),
     (22, HotkeyField::AutoSwitch),
 ];
-const SETTING_IDS: [i32; 4] = [
-    AUTO_SWITCH_ID,
-    PATTERN_SWITCH_ID,
-    MANUAL_SOUND_ID,
-    AUTO_SOUND_ID,
-];
+const SOUNDS_MENU_ID: i32 = 23;
+const AUTO_SWITCH_TOGGLE_SOUND_ID: i32 = 24;
+const SOUND_SETTING_IDS: [i32; 3] = [MANUAL_SOUND_ID, AUTO_SOUND_ID, AUTO_SWITCH_TOGGLE_SOUND_ID];
 const REVISION: u32 = 1;
 const PROTOCOL_VERSION: u32 = 3;
 const CLICKED: &str = "clicked";
@@ -202,7 +199,7 @@ impl RuntimeMenu {
 
     fn hotkey_properties(&self, field: HotkeyField) -> Properties {
         let hotkey = self.state.lock().unwrap().hotkeys.get(field);
-        item_properties(&format!("{}\t{hotkey}", hotkey_label(field)), true)
+        item_properties(&label_with_hotkey(hotkey_label(field), hotkey), true)
     }
 
     fn save_hotkey(&self, field: HotkeyField, hotkey: Hotkey) -> io::Result<()> {
@@ -215,10 +212,14 @@ impl RuntimeMenu {
     }
 
     fn properties(&self, setting: RuntimeSetting) -> Properties {
-        if matches!(setting, RuntimeSetting::AutoSwitch) && self.download_menu.is_some() {
-            return submenu_properties("Auto-switch");
-        }
         let state = self.state.lock().unwrap();
+        let is_auto_switch = matches!(setting, RuntimeSetting::AutoSwitch);
+        if is_auto_switch && self.download_menu.is_some() {
+            return submenu_properties(&label_with_hotkey(
+                "Auto-switch",
+                state.hotkeys.auto_switch,
+            ));
+        }
         let (label, is_checked) = match setting {
             RuntimeSetting::AutoSwitch => (
                 match state.availability {
@@ -240,11 +241,22 @@ impl RuntimeMenu {
             RuntimeSetting::AutoSwitchSound => {
                 ("Auto-switch sound", state.settings.is_auto_switch_sound)
             }
+            RuntimeSetting::AutoSwitchToggleSound => (
+                "Auto-switch toggle sound",
+                state.settings.is_auto_switch_toggle_sound,
+            ),
         };
-        let is_enabled = !matches!(setting, RuntimeSetting::AutoSwitch)
+        let is_enabled = !is_auto_switch
             || state.settings.is_auto_switch
             || state.availability == AutoSwitchAvailability::Available;
-        let mut properties = item_properties(label, is_enabled);
+        let mut properties = if is_auto_switch {
+            item_properties(
+                &label_with_hotkey(label, state.hotkeys.auto_switch),
+                is_enabled,
+            )
+        } else {
+            item_properties(label, is_enabled)
+        };
         properties.insert("toggle-type".into(), Str::from("checkmark").into());
         properties.insert("toggle-state".into(), i32::from(is_checked).into());
         properties
@@ -265,6 +277,7 @@ fn setting(id: i32) -> Option<RuntimeSetting> {
         PATTERN_SWITCH_ID => Some(RuntimeSetting::PatternSwitch),
         MANUAL_SOUND_ID => Some(RuntimeSetting::ManualSwitchSound),
         AUTO_SOUND_ID => Some(RuntimeSetting::AutoSwitchSound),
+        AUTO_SWITCH_TOGGLE_SOUND_ID => Some(RuntimeSetting::AutoSwitchToggleSound),
         _ => None,
     }
 }
@@ -288,6 +301,10 @@ pub(super) fn hotkey_label(field: HotkeyField) -> &'static str {
         HotkeyField::Teach => "Teach modifier",
         HotkeyField::AutoSwitch => "Toggle auto-switch",
     }
+}
+
+fn label_with_hotkey(label: &str, hotkey: Hotkey) -> String {
+    format!("{label}\t{hotkey}")
 }
 
 pub(super) fn item_properties(label: &str, is_enabled: bool) -> Properties {
@@ -347,8 +364,10 @@ impl Menu {
             let availability = runtime.toggle(RuntimeSetting::AutoSwitch)?;
             let update = publish_properties(
                 connection,
-                AUTO_SWITCH_ID,
-                runtime.properties(RuntimeSetting::AutoSwitch),
+                vec![(
+                    AUTO_SWITCH_ID,
+                    runtime.properties(RuntimeSetting::AutoSwitch),
+                )],
             );
             (availability, update)
         };
@@ -405,7 +424,14 @@ impl Menu {
             .find(|(_, item)| *item == field)
             .unwrap()
             .0;
-        if let Err(error) = publish_properties(connection, id, runtime.hotkey_properties(field)) {
+        let mut updates = vec![(id, runtime.hotkey_properties(field))];
+        if field == HotkeyField::AutoSwitch {
+            updates.push((
+                AUTO_SWITCH_ID,
+                runtime.properties(RuntimeSetting::AutoSwitch),
+            ));
+        }
+        if let Err(error) = publish_properties(connection, updates) {
             log::warn!("true-switcher: cannot update hotkey menu: {error}");
         }
         is_saved
@@ -427,8 +453,14 @@ impl Menu {
     fn root_children(&self) -> Vec<i32> {
         let mut ids = Vec::new();
         if self.runtime.is_some() {
-            ids.extend(SETTING_IDS);
-            ids.extend([LOG_LEVEL_MENU_ID, LOG_SEPARATOR_ID, HOTKEYS_MENU_ID]);
+            ids.extend([
+                AUTO_SWITCH_ID,
+                PATTERN_SWITCH_ID,
+                SOUNDS_MENU_ID,
+                LOG_LEVEL_MENU_ID,
+                LOG_SEPARATOR_ID,
+                HOTKEYS_MENU_ID,
+            ]);
         }
         ids.extend([RELOAD_ID, QUIT_ID]);
         ids
@@ -437,6 +469,7 @@ impl Menu {
     fn ids(&self) -> Vec<i32> {
         let mut ids = self.root_children();
         if self.runtime.is_some() {
+            ids.extend(SOUND_SETTING_IDS);
             ids.extend(LOG_LEVEL_IDS);
             ids.extend(HOTKEY_ITEMS.map(|(id, _)| id));
         }
@@ -455,6 +488,7 @@ impl Menu {
         let child_ids = match (id, depth) {
             (_, 0) => Vec::new(),
             (ROOT_ID, _) => self.root_children(),
+            (SOUNDS_MENU_ID, _) => SOUND_SETTING_IDS.to_vec(),
             (LOG_LEVEL_MENU_ID, _) => LOG_LEVEL_IDS.to_vec(),
             (HOTKEYS_MENU_ID, _) => HOTKEY_ITEMS.map(|(id, _)| id).to_vec(),
             (AUTO_SWITCH_ID, _) if self.download_menu().is_some() => vec![DOWNLOAD_MENU_ID],
@@ -495,7 +529,10 @@ impl Menu {
                     .await
                     .map_err(|error| zbus::fdo::Error::Failed(error.to_string()));
             }
-            if matches!(id, LOG_LEVEL_MENU_ID | LOG_SEPARATOR_ID | HOTKEYS_MENU_ID) {
+            if matches!(
+                id,
+                SOUNDS_MENU_ID | LOG_LEVEL_MENU_ID | LOG_SEPARATOR_ID | HOTKEYS_MENU_ID
+            ) {
                 return Ok(());
             }
             if let Some(field) = hotkey_field(id) {
@@ -599,6 +636,7 @@ impl Menu {
             RELOAD_ID => item_properties("Reload", true),
             QUIT_ID => item_properties("Quit", true),
             LOG_SEPARATOR_ID if self.runtime.is_some() => separator_properties(),
+            SOUNDS_MENU_ID if self.runtime.is_some() => submenu_properties("Sounds"),
             LOG_LEVEL_MENU_ID if self.runtime.is_some() => submenu_properties("Log level"),
             HOTKEYS_MENU_ID if self.runtime.is_some() => submenu_properties("Edit hotkeys"),
             _ => match (&self.runtime, setting(id), log_level(id), hotkey_field(id)) {
@@ -622,15 +660,14 @@ impl Menu {
 
 fn publish_properties(
     connection: &zbus::blocking::Connection,
-    id: i32,
-    properties: Properties,
+    updates: Vec<(i32, Properties)>,
 ) -> zbus::Result<()> {
     connection.emit_signal(
         None::<&str>,
         super::MENU_PATH,
         MENU_INTERFACE,
         ITEMS_PROPERTIES_UPDATED,
-        &(vec![(id, properties)], Vec::<(i32, Vec<String>)>::new()),
+        &(updates, Vec::<(i32, Vec<String>)>::new()),
     )
 }
 
