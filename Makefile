@@ -54,12 +54,14 @@ test:
 logs:
 	sudo journalctl -u ergo-switcher.service -n 1000 -f
 
+RELEASE_BINARY := target/release/ergo-switcher
+
 .PHONY: install install-dry uninstall
 install uninstall:
-	./installer/installer.sh $@$(if $(filter 1,$(DRY_RUN)), --dry-run$(if $(filter 1,$(DRY_RUN_ROOT)), --root))
+	"$(RELEASE_BINARY)" $@$(if $(filter 1,$(DRY_RUN)), --dry-run$(if $(filter 1,$(DRY_RUN_ROOT)), --root))
 
 install-dry:
-	./installer/installer.sh install --dry-run
+	"$(RELEASE_BINARY)" install --dry-run
 
 .PHONY: build update-installed
 build:
@@ -68,7 +70,7 @@ build:
 update-installed: build
 	test -f /usr/local/bin/ergo-switcher
 	sudo systemctl stop ergo-switcher.service
-	sudo install -m 755 target/release/ergo-switcher /usr/local/bin/ergo-switcher
+	sudo install -m 755 "$(RELEASE_BINARY)" /usr/local/bin/ergo-switcher
 	if command -v restorecon >/dev/null 2>&1; then sudo restorecon /usr/local/bin/ergo-switcher; fi
 	sudo systemctl start ergo-switcher.service
 

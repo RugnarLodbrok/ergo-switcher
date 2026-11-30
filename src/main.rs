@@ -6,6 +6,7 @@ mod hold;
 mod hotkeys;
 mod input;
 mod input_events;
+mod installer;
 mod kde;
 mod key_codes;
 mod layout;
@@ -129,6 +130,9 @@ fn main() -> ExitCode {
     if command.as_deref() == Some(OsStr::new(score::COMMAND)) {
         xdg::initialize(false);
         return score::run(args);
+    }
+    if let Some(operation) = installer::Operation::from_command(command.as_deref()) {
+        return installer::run(operation, args);
     }
 
     env_logger::Builder::new()

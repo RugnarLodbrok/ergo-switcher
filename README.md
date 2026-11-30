@@ -23,7 +23,6 @@ Keyboard layout switcher.
 - [Installation](#installation)
   - [Prebuilt](#prebuilt)
   - [From sources](#from-sources)
-    - [what `make install` does](#what-make-install-does)
     - [systemd integration](#systemd-integration)
 - [Tray and configuration](#tray-and-configuration)
   - [config example](#config-example)

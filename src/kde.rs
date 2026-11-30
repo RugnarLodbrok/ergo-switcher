@@ -3,7 +3,6 @@ use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -12,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::input_events::{InputEventMessage, InputEventSender};
 use crate::layout::Layout;
+use nix::unistd::{AccessFlags, access};
 use zbus::blocking::{Connection, MessageIterator, Proxy, fdo::DBusProxy};
 use zbus::{MatchRule, message::Type};
 
@@ -410,7 +410,6 @@ fn layout_at(values: &HashMap<&str, &str>, index: usize, layout: &str) -> Layout
 }
 
 const QDBUS_NAMES: [&str; 3] = ["qdbus-qt6", "qdbus6", "qdbus"];
-const EXECUTABLE_BITS: u32 = 0o111;
 
 /// KDE integration stays independent of input devices and word history.
 pub struct KdePlasma {
@@ -473,14 +472,11 @@ impl KdePlasma {
     }
 }
 
-fn find_qdbus(path: &OsStr) -> io::Result<PathBuf> {
+pub(crate) fn find_qdbus(path: &OsStr) -> io::Result<PathBuf> {
     for name in QDBUS_NAMES {
         for directory in env::split_paths(path) {
             let candidate = directory.join(name);
-            if let Ok(metadata) = candidate.metadata()
-                && metadata.is_file()
-                && metadata.permissions().mode() & EXECUTABLE_BITS != 0
-            {
+            if candidate.is_file() && access(&candidate, AccessFlags::X_OK).is_ok() {
                 return std::path::absolute(candidate);
             }
         }

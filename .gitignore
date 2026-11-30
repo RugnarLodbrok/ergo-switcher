@@ -8,6 +8,8 @@ mahou_reference
 context
 src-learn
 dicts
+icon
+kwin
 
 # Build artifacts
 /target/
