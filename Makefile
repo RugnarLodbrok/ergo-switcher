@@ -54,9 +54,12 @@ test:
 logs:
 	sudo journalctl -u ergo-switcher.service -n 1000 -f
 
-.PHONY: install uninstall
+.PHONY: install install-dry uninstall
 install uninstall:
-	./installer/installer.sh $@
+	./installer/installer.sh $@$(if $(filter 1,$(DRY_RUN)), --dry-run$(if $(filter 1,$(DRY_RUN_ROOT)), --root))
+
+install-dry:
+	./installer/installer.sh install --dry-run
 
 .PHONY: build update-installed
 build:

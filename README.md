@@ -99,17 +99,9 @@ N/A
 ```sh
 cargo fetch
 make build
+make install-dry  # Preview system changes
 make install
 ```
-
-#### what `make install` does
-
-- Creates `~/.config/ergo-switcher/config.toml`, no overwrite
-- Installs `/usr/local/bin/ergo-switcher` with embedded tray icons. On startup, Ergo Switcher writes the icons to the user's XDG cache.
-- Installs system and user `systemd` units and a `polkit` rule. See below for details on the systemd units
-- Restores the binary's SELinux label when applicable.
-- Starts Ergo Switcher and enables it to start automatically in future graphical sessions.
-- Provides steps for checking for SELinux permission issues
 
 #### systemd integration
 
@@ -127,7 +119,6 @@ The installed `polkit` rule allows your user to start, stop, and restart `ergo-s
 
  - application config is `~/.config/ergo-switcher/config.toml`
  - to apply read changes from file the app needs a restart (tray → right click → reload)
- - configuration changes via tray are in-memory, config file is not affected
 
 ### config example
 
