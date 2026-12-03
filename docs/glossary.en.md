@@ -2,13 +2,24 @@
 
 ## General
 
-### `teach` / shift switch
+### `teach`
 
-Manual layout correction using `Shift` and the configured `switch_key`. This adds a word to `learned-rules.toml` or increments its count if it already exists.
+Manual correction with `switch_key` and the additional modifiers in `teach_modifiers`. The default is `Shift+Pause`. After a successful correction, `teach` adds the word to `learned-rules.toml` or increments its count.
 
 ### `stroke`
 
 A pair consisting of a physical key code (`evdev::KeyCode`) and a flag indicating whether Shift is pressed (`shift: bool`). For example, pressing the `,` key with or without Shift produces two distinct `Stroke` values. The layout is stored separately in `WordStroke` and determines which character a `Stroke` produces.
+
+### `Manual pause`
+
+Pauses dictionary-based switching and pattern switching. You can toggle it with either of these controls.
+
+- Pause/Unpause in the tray
+- The hotkey (`Alt+Pause` by default)
+
+### `Mouse pause`
+
+Pauses dictionary-based switching and pattern switching briefly after mouse movement. The `mouse_motion_pause_ms` setting controls the duration and defaults to `500`.
 
 ## Word scoring
 
@@ -19,7 +30,7 @@ The automatic layout switching heuristic uses word scores to decide whether to s
 - At startup, the application builds a `trie` from the available dictionaries and adds a `␣` node at the end of each word.
 - Each node stores `log_2(P)` for its prefix. The terminal `␣` nodes store scores for complete words, excluding their occurrences as prefixes of longer words.
 - `T[word␣] <= T[word]`
-- `T[word] < 0` because `P < 1` for the prefix.
+- `T[word] < 0` by the properties of the logarithm.
 
 #### Notation
 
@@ -45,10 +56,18 @@ For example, with `ru` as the current layout and `us` as the alternative layout,
 - `d[цщкв] = T[word] - T[цщкв]` is the dictionary delta-score.
 - `d2[цщкв] = T2[word] - T2[цщкв]` is the learned adjustment, or the delta-score from `learned-rules.toml`.
 
-In this example, both `word` and `цщкв` are in the dictionary, but `цщкв` has a much lower weight.
+Both `word` and `цщкв` are in the dictionary, with a much lower weight for `цщкв`.
 
 - `T[цщкв] << T[word]`
 - `d[цщкв] > threshold > 0`
+
+### `ambiguous word` / `ambiguous word chain`
+
+- A word can have a positive `dscore` below `threshold`.
+- If its score is above `ambiguity_score_floor`, the switcher marks it as an `ambiguous word`.
+- The switcher defers the decision until the next word and adds the ambiguous word's `dscore` to that word's `dscore`.
+- If the next word triggers a switch, the switch also applies to the preceding ambiguous words.
+- Consecutive ambiguous words form an `ambiguous word chain`.
 
 ## Punctuation
 
@@ -57,6 +76,14 @@ The `punctuation` setting defines which characters count as punctuation.
 ```toml
 punctuation = '[`~<>\p{P}]'
 ```
+
+### `punctuation protection`
+
+Blocks dictionary-based automatic switching when the entire token in the current layout consists of characters matched by `punctuation`.
+
+- **When it applies** — While typing and on the first trailing space. The token is checked without the space.
+- **Example** — With the default setting, `;` in US stays as typed even if `ж` in RU exceeds the dictionary threshold.
+- **Available switching methods** — Automatic switching through `switch_rules` and manual correction.
 
 ### strong punctuation / strong pnt
 

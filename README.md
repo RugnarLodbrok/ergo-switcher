@@ -91,7 +91,21 @@ Install the library dependencies for your distribution.
 
 ### Prebuilt
 
-N/A
+```sh
+ergo-switcher install --dry # Preview system changes
+ergo-switcher install --dry -v # with more details
+ergo-switcher install  # with more details
+```
+
+Executable `ergo-switcher` copies itself to /usr/local/bin -
+so after the installation the downloaded one can be deleted.
+
+#### uninstall
+
+```sh
+/usr/local/bin/ergo-switcher uninstall --dry  # preview
+/usr/local/bin/ergo-switcher uninstall
+```
 
 ### From sources
 
@@ -100,6 +114,12 @@ cargo fetch
 make build
 make install-dry  # Preview system changes
 make install
+```
+
+#### uninstall
+
+```sh
+make uninstall
 ```
 
 #### systemd integration
