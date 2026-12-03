@@ -1,0 +1,13 @@
+[Unit]
+Description=Ergo Switcher
+
+[Service]
+Type=simple
+User={user}
+SupplementaryGroups=input
+Environment={xdg_runtime_dir_assignment}
+Environment={dbus_session_bus_address_assignment}
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/local/bin/ergo-switcher --xdg-from-user-systemd
+SuccessExitStatus=75
+RestartForceExitStatus=75

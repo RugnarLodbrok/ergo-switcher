@@ -19,7 +19,7 @@ mod progress;
 mod request;
 mod table;
 
-pub(crate) use cli::{COMMAND, run};
+pub(crate) use cli::{COMMAND, Options, command, run};
 use request::{Candidate, Direction, Request};
 use table::ScoreTable;
 

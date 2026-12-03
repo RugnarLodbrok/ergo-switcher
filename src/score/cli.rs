@@ -1,11 +1,10 @@
 use std::{
-    ffi::OsString,
     io::{self, BufRead, IsTerminal, Write},
     os::fd::{AsRawFd, RawFd},
     process::ExitCode,
 };
 
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, ArgAction, ArgMatches, Command};
 use rustline::{Config, Rustline, RustlineError};
 
 use crate::{config, kde};
@@ -45,27 +44,24 @@ Exit status:
   Request errors are reported immediately. Processing continues until EOF.";
 
 #[derive(Debug, PartialEq)]
-struct Options {
+pub(crate) struct Options {
     is_learned_enabled: bool,
     threshold: Option<f64>,
     punctuation_split_scoring: Option<bool>,
 }
 
 impl Options {
-    fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, clap::Error> {
-        let matches =
-            command().try_get_matches_from(std::iter::once(COMMAND.into()).chain(args))?;
-        Ok(Self {
+    pub(crate) fn from_matches(matches: &ArgMatches) -> Self {
+        Self {
             is_learned_enabled: matches.get_flag(LEARNED_RULES),
             threshold: matches.get_one(THRESHOLD).copied(),
             punctuation_split_scoring: matches.get_one(PUNCTUATION_SPLIT_SCORING).copied(),
-        })
+        }
     }
 }
 
-fn command() -> Command {
+pub(crate) fn command() -> Command {
     Command::new(COMMAND)
-        .bin_name("ergo-switcher score")
         .about("Score words against the configured dictionaries in a single session.\nRead requests from stdin until EOF.")
         .arg(
             Arg::new(LEARNED_RULES)
@@ -102,11 +98,7 @@ fn parse_threshold(value: &str) -> Result<f64, &'static str> {
         .ok_or("threshold must be a finite positive number")
 }
 
-pub(crate) fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
-    let options = match Options::parse(args) {
-        Ok(options) => options,
-        Err(error) => error.exit(),
-    };
+pub(crate) fn run(options: Options) -> ExitCode {
     match run_with_options(options) {
         Ok(code) => code,
         Err(error) => {
@@ -245,7 +237,12 @@ mod tests {
 
     #[test]
     fn reads_short_and_long_flags_and_uses_safe_defaults() {
-        let parse = |args: &[&str]| Options::parse(args.iter().map(OsString::from)).unwrap();
+        let parse = |args: &[&str]| {
+            let matches = command()
+                .try_get_matches_from(std::iter::once(COMMAND).chain(args.iter().copied()))
+                .unwrap();
+            Options::from_matches(&matches)
+        };
         assert_eq!(
             parse(&[]),
             Options {

@@ -1,22 +1,47 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+
+use nix::errno::Errno;
+use nix::pty::{OpenptyResult, openpty};
 
 #[path = "support/session_bus.rs"]
 mod session_bus;
 
 use session_bus::SessionBus;
 
-fn launch(bus: &SessionBus, home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ergo-switcher"))
+const DIRECT_START_WARNING: &str = concat!(
+    "Starting outside the systemd service: required permissions might be missing.\n",
+    "For intended usage, see `ergo-switcher install --help`.\n",
+);
+
+fn launch(bus: &SessionBus, home: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ergo-switcher"));
+    command
         .args(args)
         .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("process-config"))
         .env("XDG_CACHE_HOME", home.join("process-cache"))
-        .env("XDG_STATE_HOME", home.join("process-state"))
+        .env("XDG_STATE_HOME", home.join("process-state"));
+    command
+}
+
+fn launch_with_stderr_terminal(bus: &SessionBus, home: &Path, args: &[&str]) -> (Output, String) {
+    let OpenptyResult { master, slave } = openpty(None, None).unwrap();
+    let output = launch(bus, home, args)
+        .stderr(Stdio::from(slave))
         .output()
-        .unwrap()
+        .unwrap();
+    let mut stderr = Vec::new();
+    if let Err(error) = File::from(master).read_to_end(&mut stderr) {
+        assert_eq!(error.raw_os_error(), Some(Errno::EIO as i32));
+    }
+    (
+        output,
+        String::from_utf8(stderr).unwrap().replace("\r\n", "\n"),
+    )
 }
 struct UserManager(Vec<String>);
 
@@ -38,6 +63,7 @@ fn assert_error_tray_paths(output: Output, config: &Path, cache: &Path) {
     let config = config.join("ergo-switcher");
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains(DIRECT_START_WARNING));
     assert!(
         stderr.contains(config.join("config.toml").to_str().unwrap()),
         "{stderr}"
@@ -64,13 +90,13 @@ fn service_restarts_with_manager_paths_and_leaves_old_files_in_place() {
     }
 
     assert_error_tray_paths(
-        launch(&bus, home.path(), &[]),
+        launch(&bus, home.path(), &[]).output().unwrap(),
         &process_config,
         &process_cache,
     );
     let args = ["--xdg-from-user-systemd"];
     assert_error_tray_paths(
-        launch(&bus, home.path(), &args),
+        launch(&bus, home.path(), &args).output().unwrap(),
         &fallback_config,
         &fallback_cache,
     );
@@ -89,7 +115,7 @@ fn service_restarts_with_manager_paths_and_leaves_old_files_in_place() {
         .unwrap();
     manager.request_name("org.freedesktop.systemd1").unwrap();
     assert_error_tray_paths(
-        launch(&bus, home.path(), &args),
+        launch(&bus, home.path(), &args).output().unwrap(),
         &manager_config,
         &manager_cache,
     );
@@ -105,4 +131,34 @@ fn service_restarts_with_manager_paths_and_leaves_old_files_in_place() {
             .join("ergo-switcher/icons/e_red.svg")
             .is_file()
     );
+}
+
+#[test]
+fn direct_start_warns_on_stderr_terminal_before_initialization() {
+    let bus = SessionBus::start();
+    let home = tempfile::tempdir().unwrap();
+    invalid_config(&home.path().join("process-config"));
+    invalid_config(&home.path().join(".config"));
+
+    for args in [&[][..], &["--xdg-from-user-systemd"]] {
+        let (output, stderr) = launch_with_stderr_terminal(&bus, home.path(), args);
+        assert!(!output.status.success());
+        assert!(stderr.starts_with(DIRECT_START_WARNING), "{stderr}");
+        assert!(stderr.contains("config.toml"), "{stderr}");
+    }
+
+    for args in [
+        &["--help"][..],
+        &["score", "--help"],
+        &["install", "--help"],
+        &["uninstall", "--help"],
+    ] {
+        let (output, stderr) = launch_with_stderr_terminal(&bus, home.path(), args);
+        assert!(output.status.success(), "{args:?}");
+        assert!(stderr.is_empty(), "{args:?}: {stderr}");
+    }
+
+    let (output, stderr) = launch_with_stderr_terminal(&bus, home.path(), &["score"]);
+    assert!(!output.status.success());
+    assert!(!stderr.contains(DIRECT_START_WARNING), "{stderr}");
 }

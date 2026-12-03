@@ -64,7 +64,7 @@ impl Correction {
         let decision_ms = started_at.duration_since(triggered_at).as_secs_f64() * MILLIS_PER_SECOND;
         let correction_ms =
             finished_at.duration_since(*started_at).as_secs_f64() * MILLIS_PER_SECOND;
-        log::info!(
+        log::debug!(
             "correction timing: decision_ms={decision_ms:.1} correction_ms={correction_ms:.1}"
         );
     }
@@ -357,7 +357,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn logs_one_info_timing_per_successful_automatic_correction() {
+    fn logs_one_debug_timing_per_successful_automatic_correction() {
         use log::LevelFilter;
 
         let triggered_at = Instant::now();
@@ -383,20 +383,20 @@ mod tests {
 
         for mode in [SwitchMode::Auto, SwitchMode::Pattern] {
             let correction = correction(mode);
-            let (_, messages) = crate::test_logging::capture_at(LevelFilter::Info, || {
+            let (_, messages) = crate::test_logging::capture_at(LevelFilter::Debug, || {
                 correction.log_timing(&completed);
             });
             assert_eq!(
                 messages,
                 ["correction timing: decision_ms=12.3 correction_ms=23.4"]
             );
-            let (_, messages) = crate::test_logging::capture_at(LevelFilter::Warn, || {
+            let (_, messages) = crate::test_logging::capture_at(LevelFilter::Info, || {
                 correction.log_timing(&completed);
             });
             assert!(messages.is_empty());
         }
 
-        let (_, messages) = crate::test_logging::capture(|| {
+        let (_, messages) = crate::test_logging::capture_at(LevelFilter::Debug, || {
             correction(SwitchMode::Manual).log_timing(&completed);
             for result in [
                 Ok(CorrectionOutcome::Cancelled),

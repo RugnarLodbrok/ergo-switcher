@@ -26,14 +26,18 @@ mod word;
 mod xdg;
 mod xkb;
 
+use clap::{Arg, ArgAction, Command};
 use lifecycle::{RESTART_EXIT_CODE, ShutdownReason};
-use std::ffi::OsStr;
-use std::io;
+use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 use switcher::Switcher;
 
 const KEYBOARD_DISCOVERY_DELAY: Duration = Duration::from_millis(500);
+const DIRECT_START_WARNING: &str = concat!(
+    "Starting outside the systemd service: required permissions might be missing.\n",
+    "For intended usage, see `ergo-switcher install --help`.",
+);
 
 fn run() -> io::Result<ShutdownReason> {
     let (sender, events) = input_events::InputEvents::new();
@@ -124,22 +128,66 @@ fn prepare_configuration() -> Result<
     })
 }
 
-fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1);
-    let command = args.next();
-    if command.as_deref() == Some(OsStr::new(score::COMMAND)) {
-        xdg::initialize(false);
-        return score::run(args);
-    }
-    if let Some(operation) = installer::Operation::from_command(command.as_deref()) {
-        return installer::run(operation, args);
-    }
+fn cli() -> Command {
+    use installer::Operation;
+    Command::new("ergo-switcher")
+        .about("Run the Ergo Switcher service or a subcommand")
+        .disable_help_subcommand(true)
+        .args_conflicts_with_subcommands(true)
+        .arg(
+            Arg::new(xdg::SYSTEMD_OPTION)
+                .long(xdg::SYSTEMD_OPTION)
+                .action(ArgAction::SetTrue)
+                .help("Read XDG paths from the user systemd environment"),
+        )
+        .subcommand(score::command())
+        .subcommand(Operation::Install.command())
+        .subcommand(Operation::Uninstall.command())
+}
 
+fn dispatch(
+    matches: &clap::ArgMatches,
+    mut install: impl FnMut(installer::Operation, installer::Options) -> ExitCode,
+    mut score: impl FnMut(&clap::ArgMatches) -> ExitCode,
+    mut service: impl FnMut(bool) -> ExitCode,
+) -> ExitCode {
+    use installer::Operation;
+    match matches.subcommand() {
+        Some((score::COMMAND, args)) => score(args),
+        Some((installer::INSTALL, args)) => {
+            install(Operation::Install, installer::Options::from_matches(args))
+        }
+        Some((installer::UNINSTALL, args)) => {
+            install(Operation::Uninstall, installer::Options::from_matches(args))
+        }
+        Some(_) => unreachable!("clap only accepts registered subcommands"),
+        None => service(matches.get_flag(xdg::SYSTEMD_OPTION)),
+    }
+}
+
+fn main() -> ExitCode {
+    let matches = cli().get_matches();
+    dispatch(
+        &matches,
+        installer::run,
+        |args| {
+            xdg::initialize(false);
+            score::run(score::Options::from_matches(args))
+        },
+        run_service,
+    )
+}
+
+fn run_service(is_xdg_from_user_systemd: bool) -> ExitCode {
+    let stderr = io::stderr();
+    if stderr.is_terminal() {
+        let _ = writeln!(stderr.lock(), "{DIRECT_START_WARNING}");
+    }
     env_logger::Builder::new()
         .filter_level(log::LevelFilter::Trace)
         .init();
     log::set_max_level(log::LevelFilter::Info);
-    xdg::initialize(command.as_deref() == Some(OsStr::new(xdg::SYSTEMD_FLAG)));
+    xdg::initialize(is_xdg_from_user_systemd);
     match run() {
         Ok(ShutdownReason::Stop) => ExitCode::SUCCESS,
         Ok(ShutdownReason::Restart) => {
@@ -158,6 +206,43 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn installer_dispatches_once_before_other_initialization() {
+        use crate::installer::{Operation, Options};
+        use std::cell::Cell;
+        use std::process::ExitCode;
+        for (command, operation) in [
+            ("install", Operation::Install),
+            ("uninstall", Operation::Uninstall),
+        ] {
+            for result in [ExitCode::SUCCESS, ExitCode::FAILURE] {
+                let matches = super::cli()
+                    .try_get_matches_from(["ergo-switcher", command, "--dry-run", "--root", "-v"])
+                    .unwrap();
+                let calls = Cell::new(0);
+                let actual = super::dispatch(
+                    &matches,
+                    |got_operation, got_options| {
+                        calls.set(calls.get() + 1);
+                        assert_eq!(got_operation, operation);
+                        assert_eq!(
+                            got_options,
+                            Options {
+                                is_dry_run: true,
+                                is_root_requested: true,
+                                is_verbose: true
+                            }
+                        );
+                        result
+                    },
+                    |_| panic!("score initialized"),
+                    |_| panic!("service initialized"),
+                );
+                assert_eq!(calls.get(), 1);
+                assert_eq!(actual, result);
+            }
+        }
+    }
     #[test]
     fn startup_without_a_pair_uses_effective_settings_without_saving() {
         let directory = tempfile::tempdir().unwrap();

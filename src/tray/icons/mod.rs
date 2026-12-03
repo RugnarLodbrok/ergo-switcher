@@ -12,9 +12,9 @@ pub(super) enum Icon {
 }
 
 const EMBEDDED: [(Icon, &[u8]); 3] = [
-    (Icon::Light, include_bytes!("icons/e_light.svg")),
-    (Icon::Dark, include_bytes!("icons/e_dark.svg")),
-    (Icon::Error, include_bytes!("icons/e_red.svg")),
+    (Icon::Light, include_bytes!("e_light.svg")),
+    (Icon::Dark, include_bytes!("e_dark.svg")),
+    (Icon::Error, include_bytes!("e_red.svg")),
 ];
 
 impl Icon {

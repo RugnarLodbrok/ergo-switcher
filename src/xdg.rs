@@ -7,7 +7,7 @@ use std::time::Duration;
 use zbus::blocking::{Connection, Proxy, connection::Builder};
 use zbus::proxy::CacheProperties;
 
-pub(crate) const SYSTEMD_FLAG: &str = "--xdg-from-user-systemd";
+pub(crate) const SYSTEMD_OPTION: &str = "xdg-from-user-systemd";
 const CONFIG_HOME: &str = "XDG_CONFIG_HOME";
 const STATE_HOME: &str = "XDG_STATE_HOME";
 const CACHE_HOME: &str = "XDG_CACHE_HOME";

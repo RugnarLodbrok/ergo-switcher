@@ -133,14 +133,14 @@ def install_plan(paths: Paths) -> Plan:
 def uninstall_plan(paths: Paths, source: Path) -> Plan:
     session, system = _units(paths)
     return Plan([
-        Step('check-session', f'Check loaded unit file {session.name}', CheckUnitFile(session, paths.session, False)),
-        Step('check-system', f'Check loaded unit file {system.name}', CheckUnitFile(system, paths.system, False)),
+        Step('check-session', 'Check loaded session unit', CheckUnitFile(session, paths.session, False)),
+        Step('check-system', 'Check loaded system unit', CheckUnitFile(system, paths.system, False)),
         Step('auth', 'Authenticate with sudo', Authenticate()),
-        Step('owner', f'Check User= in {paths.system}', CheckOwner(paths.system)),
-        Step('disable', f'Disable {session.name}', DisableAutostart(session)),
-        Step('disabled', f'Confirm autostart disabled for {session.name}', ConfirmAutostartDisabled(session)),
+        Step('owner', 'Check installed unit owner', CheckOwner(paths.system)),
+        Step('disable', 'Disable autostart', DisableAutostart(session)),
+        Step('disabled', 'Confirm autostart is disabled', ConfirmAutostartDisabled(session)),
         *(Step(f'stop-{unit.name}', f'Stop {unit.name}', StopUnit(unit)) for unit in (session, system)),
-        *(Step(f'stopped-{unit.name}', f'Confirm {unit.name} stopped', ConfirmUnitStopped(unit))
+        *(Step(f'stopped-{unit.name}', f'Confirm {unit.name} is stopped', ConfirmUnitStopped(unit))
           for unit in (session, system)),
         Step('remove-session', f'Remove {paths.session}', File(Remove(paths.session)), allow_failure=True),
         Step('remove-system', f'Remove {paths.system}', File(Remove(paths.system), Privilege.ROOT), allow_failure=True),

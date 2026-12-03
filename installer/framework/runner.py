@@ -180,6 +180,7 @@ class ConsoleReport(Report):
     def finish(self, success: bool) -> None:
         if success and self._needs_root:
             print('Add --root to check paths that require elevated privileges.', file=self._stdout)
+        print(file=self._stdout)
         if self._mode is Mode.DRY_RUN:
             print('Dry run complete.' if success else 'Dry run failed.', file=self._stdout)
         else:

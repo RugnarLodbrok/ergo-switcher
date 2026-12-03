@@ -9,7 +9,7 @@ use zbus::zvariant::Value;
 const MENU_INTERFACE: &str = "com.canonical.dbusmenu";
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[path = "../../tests/support/session_bus.rs"]
+#[path = "../../../tests/support/session_bus.rs"]
 mod session_bus;
 
 struct TestBus {

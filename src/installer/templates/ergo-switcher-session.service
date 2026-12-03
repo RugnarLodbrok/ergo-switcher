@@ -1,0 +1,14 @@
+[Unit]
+Description=Ergo Switcher graphical session
+Requisite=graphical-session.target
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=systemctl --system start ergo-switcher.service
+ExecStopPost=systemctl --system stop ergo-switcher.service
+
+[Install]
+WantedBy=xdg-desktop-autostart.target
